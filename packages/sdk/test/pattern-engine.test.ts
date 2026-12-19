@@ -116,6 +116,18 @@ describe('finite endpoints and frame/message semantics', () => {
     expect(partial.target(2.5).brightness).toBe(50);
     expect(partial.target(1001)).toEqual(partial.sample(2.5));
   });
+  test('decimal keyframe periods hold the exact endpoint, including after skipped samples', () => {
+    const keyframes = [{ at: 0, brightness: 1 }, { at: 0.2, brightness: 20, ease: 'hold' }] as const;
+    const effect = resolve({ pattern: 'keyframes', keyframes, duration: 1 });
+    expect(effect.target(1).brightness).toBe(20);
+    expect(effect.target(10).brightness).toBe(20);
+    expect(resolve({ pattern: 'keyframes', keyframes, duration: 1.000001 }).target(10).brightness).toBe(1);
+  });
+  test('decimal Morse periods finish in the gap instead of replaying the first dot', () => {
+    const config = { pattern: 'morse', text: 'E', unit: 0.3 } as const;
+    expect(resolve({ ...config, duration: 7.2 }).target(7.2).brightness).toBe(0);
+    expect(resolve({ ...config, duration: 7.200001 }).target(8).brightness).toBe(7);
+  });
   test('emergency switches CCT 0.1 seconds after the last flash turns dark', () => {
     const effect = resolve({ pattern: 'emergency', maxBrightness: 50, duration: null });
     expect(effect.target(0.45)).toEqual({ brightness: 0, cct: 2700 });
