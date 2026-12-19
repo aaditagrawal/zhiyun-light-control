@@ -20,6 +20,24 @@ describe('actual G60 readback controller', () => {
     expect((await controller.setState({ power: true })).brightness).toBe(23);
     await controller.disconnect();
   });
+  test('a positive readback cannot verify soft off, even inside the float tolerance', async () => {
+    const { adapter, controller } = await setup();
+    adapter.brightness = 0.005; adapter.ignoreWrites = true;
+    await expect(controller.setState({ power: false })).rejects.toBeInstanceOf(VerificationError);
+    expect(controller.state.power).toBe(true);
+    expect(controller.state.brightness).toBeCloseTo(0.005, 5);
+    await controller.disconnect();
+  });
+  test('restore uses the last writable nonzero readback without rounding the displayed state', async () => {
+    const { adapter, controller } = await setup();
+    for (const [actual, expected] of [[0.005, 5], [7.005, 7], [7.5, 7]] as const) {
+      adapter.brightness = actual;
+      expect((await controller.refresh()).brightness).toBeCloseTo(actual, 5);
+      await controller.setState({ power: false });
+      expect((await controller.setState({ power: true })).brightness).toBe(expected);
+    }
+    await controller.disconnect();
+  });
   test('does not claim successful control when hardware ignores a write', async () => {
     const { adapter, controller } = await setup(); adapter.ignoreWrites = true;
     await expect(controller.setState({ brightness: 50 })).rejects.toBeInstanceOf(VerificationError);

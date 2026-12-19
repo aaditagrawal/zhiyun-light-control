@@ -77,6 +77,7 @@ export function disconnectedState(): State {
     brightness: null, cct: null, power: null, updatedAt: null };
 }
 export function validatePatch(patch: StatePatch): void {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) throw new TypeError('State patch must be an object');
   if (Object.keys(patch).some(key => !['brightness', 'cct', 'power'].includes(key))) {
     throw new TypeError('Only brightness, cct, and power are supported');
   }
