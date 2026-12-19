@@ -24,7 +24,7 @@ export interface CommandTransport {
   request(command: number, payload?: Uint8Array, options?: OperationOptions): Promise<Frame>;
   onDisconnect(listener: () => void): Unsubscribe;
 }
-interface Pending { command: number; resolve: (frame: Frame) => void; reject: (error: Error) => void }
+interface Pending { command: number; dispatched: boolean; resolve: (frame: Frame) => void; reject: (error: Error) => void }
 export interface BleTransportOptions { timeoutMs?: number; maxBodyLength?: number; maxWriteSize?: number }
 
 /** One connection per instance. Construct a new transport after disconnect or failed setup. */
@@ -120,7 +120,7 @@ export class BleProtocolTransport implements CommandTransport {
     if (this.status !== 'connected') return;
     for (const frame of this.parser.push(bytes)) {
       const entry = this.pending.get(frame.sequence);
-      if (frame.messageType === RESPONSE_TYPE && entry?.command === frame.command) {
+      if (frame.messageType === RESPONSE_TYPE && entry?.dispatched && entry.command === frame.command) {
         this.pending.delete(frame.sequence); entry.resolve(frame);
       }
     }
@@ -147,8 +147,12 @@ export class BleProtocolTransport implements CommandTransport {
       const frame = encodeFrame({ messageType: REQUEST_TYPE, command, sequence, payload });
       if (frame.length > this.parser.maxBodyLength + 6) throw new ProtocolError('Frame exceeds transport maximum');
       let response: Promise<Frame> | undefined;
+      let pending: Pending | undefined;
       if (reply) {
-        response = new Promise((resolve, reject) => this.pending.set(sequence!, { command, resolve, reject }));
+        response = new Promise((resolve, reject) => {
+          pending = { command, dispatched: false, resolve, reject };
+          this.pending.set(sequence!, pending);
+        });
         // Disconnect may reject while the GATT write itself is still pending.
         void response.catch(() => {});
       }
@@ -157,6 +161,8 @@ export class BleProtocolTransport implements CommandTransport {
         for (let offset = 0; offset < frame.length; offset += this.maxWriteSize) {
           op.check(); if (!this.connected) throw new DisconnectedError();
           try {
+            // A notification can arrive inside the final write, before its promise settles.
+            if (pending && offset + this.maxWriteSize >= frame.length) pending.dispatched = true;
             nativeWritePending = true;
             // Retain the queue slot until the native promise actually settles.
             await this.adapter.write(frame.slice(offset, offset + this.maxWriteSize));

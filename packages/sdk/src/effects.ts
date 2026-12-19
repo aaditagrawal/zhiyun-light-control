@@ -108,7 +108,8 @@ export function morseSpans(text: string): { spans: readonly (readonly [number, n
 function keyframes(value: unknown): ParsedKeyframe[] {
   if (!Array.isArray(value) || value.length < 2 || value.length > 256) throw new RangeError('keyframes must be a list of 2 to 256 frames');
   const frames: ParsedKeyframe[] = [];
-  value.forEach((item: unknown, index) => {
+  for (let index = 0; index < value.length; index++) {
+    const item: unknown = value[index];
     const name = `keyframes[${index}]`;
     if (!record(item)) throw new TypeError(`${name} must be an object`);
     if (Object.keys(item).some(key => !['at', 'brightness', 'cct', 'ease'].includes(key))) throw new TypeError(`${name} accepts only at, brightness, cct and ease`);
@@ -119,7 +120,7 @@ function keyframes(value: unknown): ParsedKeyframe[] {
     frames.push({ at, brightness: item.brightness === undefined ? null : brightness(`${name}.brightness`, item.brightness),
       cct: item.cct === undefined ? null : kelvin(`${name}.cct`, item.cct),
       ease: item.ease === undefined ? 'linear' : choice(`${name}.ease`, item.ease, ['hold', 'linear', 'smooth', 'perceptual'] as const) });
-  });
+  }
   return frames;
 }
 
@@ -235,7 +236,7 @@ export function parseEffectStatus(value: unknown): EffectStatus {
       !(value.lastError === null || typeof value.lastError === 'string') ||
       (value.running && (value.id === null || value.pattern === null || value.startedAt === null)) ||
       (value.endsAt !== null && (value.startedAt === null || Date.parse(value.endsAt as string) < Date.parse(value.startedAt as string))) ||
-      (value.running && ((value.endsAt === null) !== (value.progress === null)))) throw new ProtocolError('Invalid bridge EffectStatus');
+      ((value.endsAt === null) !== (value.progress === null))) throw new ProtocolError('Invalid bridge EffectStatus');
   return { running: value.running, id: value.id, pattern: value.pattern, startedAt: value.startedAt,
     endsAt: value.endsAt, progress: value.progress, lastError: value.lastError };
 }

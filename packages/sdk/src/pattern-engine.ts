@@ -334,6 +334,13 @@ class Television extends Program {
   }
 }
 
+function loopTime(t: number, period: number, final: boolean): number {
+  const phase = t % period;
+  // Decimal periods can leave a remainder just above zero or just below the period.
+  if (final && t > 0 && Math.min(phase, period - phase) <= 2 * Number.EPSILON * t) return period;
+  return phase;
+}
+
 class Morse extends Program {
   private readonly starts: number[];
   private readonly ends: number[];
@@ -348,11 +355,7 @@ class Morse extends Program {
     this.period = (units + 7) * options.unit;
   }
   sample(t: number, final = false): EffectTarget {
-    let u = t;
-    if (this.options.loop) {
-      u = t % this.period;
-      if (final && t > 0 && u === 0) u = this.period;
-    }
+    const u = this.options.loop ? loopTime(t, this.period, final) : t;
     const index = bisectRight(this.starts, u) - 1, lit = index >= 0 && u < this.ends[index]!;
     return this.levels.target(lit ? this.levels.high : this.levels.low);
   }
@@ -379,11 +382,7 @@ class Keyframes extends Program {
     this.period = this.times[this.times.length - 1]!;
   }
   sample(t: number, final = false): EffectTarget {
-    let u = Math.min(t, this.period);
-    if (this.options.loop) {
-      u = t % this.period;
-      if (final && t > 0 && u === 0) u = this.period;
-    }
+    const u = this.options.loop ? loopTime(t, this.period, final) : Math.min(t, this.period);
     const index = bisectRight(this.times, u);
     let brightness: number, cct: number;
     if (index >= this.times.length) ({ brightness, cct } = this.values[this.values.length - 1]!);
