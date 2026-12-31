@@ -4,7 +4,7 @@ The G60's USB CDC port applies absolute brightness/CCT setters sent with the sam
 ``00 01`` header the BLE app uses, but it never replies to brightness/CCT reads.
 This transport therefore keeps every read on Bluetooth (so ``LightClient`` still
 verifies each write by readback) and sends only allowlisted setters over USB.
-See docs/usb.md and docs/research/usb-deep.md for the evidence and limits.
+See docs/usb.md for the measured behavior and limits.
 """
 
 import asyncio

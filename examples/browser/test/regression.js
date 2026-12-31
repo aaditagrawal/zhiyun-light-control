@@ -314,7 +314,7 @@ globalThis.lighttimeBrowserRegression = async ({ html, bundle }) => {
     const fresh = a.makeGatt(); fresh.brightness = 7; await a.direct(fresh);
     assert(a.$('actual-brightness').textContent === '7%', 'Fresh direct readback failed');
   });
-  for (const origin of ['http://100.64.0.99:8877', 'https://bridge.example.test:10000', 'https://device.example.test:9443']) {
+  for (const origin of ['http://192.0.2.1:8877', 'https://bridge.example.test:10000', 'https://device.example.test:9443']) {
     await test('Bridge /ui/ uses its exact origin: ' + origin, async a => {
       await wait(() => !a.$('connection-settings').hidden, 'secured health check');
       assert(a.requests.every(r => r.path === '/v1/health'), 'Secured page requested more than health before explicit attach');

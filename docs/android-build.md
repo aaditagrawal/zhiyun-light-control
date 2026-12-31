@@ -29,7 +29,7 @@ keys are stored in Git. See [manual font preparation](../apps/android/assets/fon
 
 ## Build from a clean checkout
 
-Run from the repository root. The SDK uses the local source. The viewer build
+Run from the repository root. The app uses the SDK from this checkout. The viewer build
 bundles Three.js and the checked-in G60 model into one offline HTML asset.
 
 ```sh
@@ -38,6 +38,7 @@ bun install --frozen-lockfile
 bun run build
 cd ../../scripts/model-g60
 bun install --frozen-lockfile
+bun test
 bun run verify
 cd ../../apps/android
 bun install --frozen-lockfile
