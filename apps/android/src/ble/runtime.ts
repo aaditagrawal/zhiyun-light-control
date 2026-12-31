@@ -20,6 +20,15 @@ export function createBleManager(): BleManager {
 
 export type PermissionResult = 'granted' | 'denied' | 'blocked';
 
+/** Returning owners never receive a permission prompt without a user action. */
+export async function checkBlePermissions(): Promise<boolean> {
+  try {
+    const permissions = requiredPermissions(Number(Platform.Version));
+    const granted = await Promise.all(permissions.map(permission => PermissionsAndroid.check(permission)));
+    return granted.every(Boolean);
+  } catch { return false; }
+}
+
 export async function requestBlePermissions(): Promise<PermissionResult> {
   const permissions = requiredPermissions(Number(Platform.Version));
   if (!permissions.length) return 'granted';

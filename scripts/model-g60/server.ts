@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dir, '../..');
-const artifact = resolve(root, 'artifacts/redesign-20261025/model');
+const artifact = resolve(root, 'artifacts/g60');
 const assets = resolve(root, 'apps/android/assets/g60');
 const outputs: Record<string, string> = {
   'hero.png': resolve(assets, 'hero.png'),
@@ -17,7 +17,7 @@ const outputs: Record<string, string> = {
 };
 const port = Number(process.env.G60_STUDIO_PORT ?? 9036);
 const server = Bun.serve({
-  hostname: process.env.G60_STUDIO_HOST ?? '0.0.0.0', port,
+  hostname: process.env.G60_STUDIO_HOST ?? '127.0.0.1', port,
   async fetch(req) {
     const url = new URL(req.url);
     if (req.method === 'POST' && url.pathname.startsWith('/capture/')) {

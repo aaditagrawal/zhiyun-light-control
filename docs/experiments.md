@@ -99,4 +99,4 @@ the original 7% / 6100 K was restored. This verifies the hybrid program path,
 without establishing USB-only operation or precise optical timing.
 
 See [the HTTP latency benchmark](latency.md) for a reproducible SDK round-trip
-measurement and [USB findings](research/usb-deep.md) for the separate USB path.
+measurement and [USB findings](usb.md) for the separate USB path.

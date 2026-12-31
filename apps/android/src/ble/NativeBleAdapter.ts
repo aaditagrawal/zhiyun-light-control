@@ -31,6 +31,14 @@ export class NativeBleAdapter implements BleAdapter {
         throw new Error('Connection was cancelled.');
       }
       this.nativeDisconnect = this.manager.onDeviceDisconnected(this.address, () => this.drop());
+      // The G60 sends its 40-byte identity reply as one notification. At the
+      // default MTU of 23 it is truncated to 20 bytes, rather than fragmented.
+      // Await negotiation before subscribing or sending any protocol queries.
+      const negotiated = await device.requestMTU(185);
+      this.requireDevice();
+      if (!Number.isFinite(negotiated.mtu) || negotiated.mtu < 43) {
+        throw new Error('Bluetooth packet size is too small to read the G60 identity. Reconnect and try again.');
+      }
       await device.discoverAllServicesAndCharacteristics();
       if (this.closed || this.dropped) throw new Error('The light disconnected during discovery.');
       const services = await device.services();
@@ -85,7 +93,7 @@ export class NativeBleAdapter implements BleAdapter {
 
   async write(bytes: Uint8Array): Promise<void> {
     const device = this.requireDevice();
-    // SDK splits frames into <=20-byte writes, which work at the default ATT MTU.
+    // Retain conservative <=20-byte writes even with the larger notification MTU.
     if (bytes.length > 20) throw new Error('BLE writes must be split into 20-byte chunks.');
     await device.writeCharacteristicWithResponseForService(G60_SERVICE, G60_WRITE, fromByteArray(bytes));
     this.requireDevice();

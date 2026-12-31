@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { EffectEase } from '@lighttime/sdk';
-import { glass, jelly } from './materials';
+import { glass } from './materials';
 import { colors as c, type as t } from './palette';
 import { Chip, Field } from './TuningControls';
 import { MAX_KEYFRAMES, nextKeyframeAt } from './keyframes';
@@ -25,7 +25,7 @@ export function KeyframeEditor({ drafts, onChange }: {
       <Text style={s.title}>Frames</Text>
       <Text style={s.hint}>Each frame is a moment in the loop. Leave a value blank to carry the previous one.</Text>
     </View>
-    {drafts.map((frame, index) => <View key={frame.id} style={[s.frame, jelly('night', 0.75)]}>
+    {drafts.map((frame, index) => <View key={frame.id} style={s.frame}>
       <View style={s.heading}>
         <View accessible accessibilityRole="header" accessibilityLabel={`Frame ${index + 1}`} style={s.badge}>
           <Text maxFontSizeMultiplier={1.5} style={s.badgeText}>{index + 1}</Text>
@@ -60,14 +60,14 @@ export function KeyframeEditor({ drafts, onChange }: {
 
 const s = StyleSheet.create({
   editor: { gap: 16 }, intro: { gap: 6 },
-  title: { color: c.white, fontFamily: t.medium, fontSize: 18, lineHeight: 26 },
-  hint: { color: c.soft, fontFamily: t.regular, fontSize: 13, lineHeight: 19 },
-  frame: { borderRadius: 30, padding: 16, gap: 16 },
+  title: { color: c.white, fontFamily: t.medium, fontSize: 20, lineHeight: 28 },
+  hint: { color: c.soft, fontFamily: t.regular, fontSize: 13, lineHeight: 18 },
+  frame: { borderRadius: 24, padding: 16, gap: 16, backgroundColor: 'rgba(255, 255, 255, 0.45)' },
   heading: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   // The badge grows with scaled text instead of cutting the numeral; its header label carries the meaning.
   badge: { minWidth: 40, minHeight: 40, borderRadius: 24, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: '#C81E2A', boxShadow: 'inset 0 1.5px 0 rgba(255, 228, 228, 0.7), 0 0 6px rgba(223, 33, 33, 0.5), 0 0 18px rgba(223, 33, 33, 0.3)' },
-  badgeText: { color: c.white, fontFamily: t.semibold, fontSize: 16, lineHeight: 22, includeFontPadding: false },
+    backgroundColor: '#F0DDD0' },
+  badgeText: { color: c.white, fontFamily: t.mono, fontSize: 24, lineHeight: 32, includeFontPadding: false },
   remove: { minHeight: 48, minWidth: 48, maxWidth: '100%', paddingHorizontal: 18, paddingVertical: 12,
     justifyContent: 'center', borderRadius: 24 },
   removeText: { color: c.pink, fontFamily: t.regular, fontSize: 14, lineHeight: 20 },

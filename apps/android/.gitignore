@@ -6,3 +6,13 @@ android/
 ios/
 *.tsbuildinfo
 .env*.local
+
+# Fontshare files are acquired per checkout under the ITF license.
+assets/fonts/*.ttf
+assets/fonts/*.download
+assets/g60/showcase.html
+*.keystore
+*.jks
+*.apk
+*.aab
+.env

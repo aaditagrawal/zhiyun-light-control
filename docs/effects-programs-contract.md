@@ -2,9 +2,7 @@
 
 This extends [the existing v1 contract](effects-contract.md). It is the
 implementation agreement for Python, TypeScript, the website and Android.
-The waveform definitions and parameter ranges in sections 4–5 of
-[the design proposal](research/creative-effects.md) are adopted, with the explicit
-decisions below taking precedence over that research proposal.
+The following rules define shared behavior for all four clients.
 
 ## Patterns and compatibility
 

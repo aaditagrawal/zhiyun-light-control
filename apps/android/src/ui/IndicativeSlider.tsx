@@ -1,242 +1,302 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import Slider from '@react-native-community/slider';
-import { color, font, minimumTouchTarget, temperatureSwatch } from './theme';
+import { AccessibilityInfo, AppState, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import type { GestureResponderEvent } from 'react-native';
+import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
+import { color, font, typography } from './theme';
+import { CircleAction } from './CircleAction';
 
 type Kind = 'brightness' | 'temperature';
 type Request = { value: number; pending: boolean; rejected: boolean };
-
-const dialTicks = 41;
-const rulerTicks = 20;
-
-function format(value: number, kind: Kind): string {
-  return kind === 'brightness' ? `${Number(value.toFixed(1))}%` : `${value} K`;
+type Gesture = {
+  startX: number; startY: number; lastX: number; lastY: number; value: number;
+  pageX: number | null; pageY: number | null; width: number; height: number;
+  intent: 'pending' | 'horizontal' | 'vertical' | 'arc'; moved: boolean;
+};
+const arcStart = -110, arcSpan = 220;
+function format(value: number, kind: Kind): string { return kind === 'brightness' ? `${value}%` : `${value} K`; }
+function angle(x: number, y: number): number { return Math.atan2(x, -y) * 180 / Math.PI; }
+function turn(from: number, to: number): number { return ((to - from + 540) % 360) - 180; }
+function straightIntent(dx: number, dy: number): 'horizontal' | 'vertical' { return Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical'; }
+/** Distance of a movement segment from the centre, including a crossing between sparse events. */
+function nearestRadius(ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay, length = dx * dx + dy * dy;
+  const t = length ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length)) : 0;
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+function startsTurning(g: Gesture, x: number, y: number): boolean {
+  const ax = g.startX - g.width / 2, ay = g.startY - g.height * 0.6;
+  const bx = x - g.width / 2, by = y - g.height * 0.6, radius = g.width * 0.43;
+  const distance = Math.hypot(ax, ay);
+  if (distance < radius * 0.7 || distance > radius * 1.35 || Math.abs(angle(ax, ay)) > arcSpan / 2 + 8
+    || nearestRadius(ax, ay, bx, by) < radius * 0.6) return false;
+  // Project onto the segment's midpoint radius, so a genuine curved movement
+  // still reads as tangential when native events arrive farther apart.
+  const mx = (ax + bx) / 2, my = (ay + by) / 2, dx = bx - ax, dy = by - ay;
+  return Math.abs(mx * dy - my * dx) >= Math.abs(mx * dx + my * dy) * 1.3;
+}
+function dragsOutward(ax: number, ay: number, bx: number, by: number, radius: number): boolean {
+  if (Math.hypot(bx, by) <= radius * 1.35) return false;
+  const mx = (ax + bx) / 2, my = (ay + by) / 2, dx = bx - ax, dy = by - ay;
+  // A larger circular path is still a turn. Only a clearly outward movement
+  // leaves angular mode, before its changing angle becomes too small to use.
+  return mx * dx + my * dy > Math.abs(mx * dy - my * dx) * 1.3;
 }
 
-/**
- * The instrument always shows hardware readback. The native slider edits a separate request,
- * drawn only as a ghost marker until the light reads back.
- */
-export function IndicativeSlider({ kind, value, verified, working, disabled, onCommit }: {
-  kind: Kind;
-  value: number;
-  verified: boolean;
-  working: boolean;
-  disabled: boolean;
+/** The entire instrument previews locally; only a completed release writes to the light. */
+export function IndicativeSlider({ kind, value, verified, working, disabled, offline = false, active = true, recoveryVisible = false, onCommit, onInteractionChange, onReadAgain }: {
+  kind: Kind; value: number; verified: boolean; working: boolean; disabled: boolean;
+  offline?: boolean;
+  recoveryVisible?: boolean;
   onCommit: (value: number) => Promise<void>;
+  onInteractionChange?: (active: boolean) => void;
+  onReadAgain?: () => Promise<void>;
+  active?: boolean;
 }) {
   const temperature = kind === 'temperature';
   const title = temperature ? 'White balance' : 'Brightness';
-  const min = temperature ? 2700 : 0;
-  const max = temperature ? 6500 : 100;
-  const step = temperature ? 100 : 1;
-  const nudge = temperature ? 100 : 5;
+  const min = temperature ? 2700 : 0, max = temperature ? 6500 : 100, step = temperature ? 100 : 1;
   const [draft, setDraft] = useState(value);
   const [dragging, setDragging] = useState(false);
   const [request, setRequest] = useState<Request | null>(null);
+  const [reading, setReading] = useState(false);
+  const [readResult, setReadResult] = useState<'success' | 'failure' | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const draggingNow = useRef(false);
   const committing = useRef(false);
   const mounted = useRef(true);
-  const { width, height } = useWindowDimensions();
-  const locked = disabled || request?.pending === true;
-  const thumb = dragging ? draft : request?.pending ? request.value : value;
-  const matches = request !== null && Math.abs(request.value - value) <= (temperature ? 0 : 0.01);
-  const failed = request !== null && !request.pending && !working && (request.rejected || !verified);
+  const gesture = useRef<Gesture | null>(null);
+  const draftNow = useRef(value);
+  const size = useRef({ width: 340, height: 279 });
+  const reported = useRef<Request | null>(null);
+  const notify = useRef(onInteractionChange); notify.current = onInteractionChange;
+  const { width, fontScale } = useWindowDimensions();
+  const dial = Math.round(Math.max(216, Math.min(width - 40, 340)));
+  // Leave an 8 dp gap between scaled readout text and the precise-step targets.
+  const readingHeight = 60 * Math.min(fontScale, 1.3) + 2 + 20 * fontScale;
+  const dialHeight = Math.ceil(Math.max(dial * 0.82, (readingHeight + 23) / 0.4));
+  const cx = dial / 2, cy = dialHeight * 0.6, radius = dial * 0.43;
+  const arcPoint = (degrees: number) => ({ x: cx + Math.sin(degrees * Math.PI / 180) * radius,
+    y: cy - Math.cos(degrees * Math.PI / 180) * radius });
+  const arcPath = (progress: number) => {
+    const from = arcPoint(arcStart), to = arcPoint(arcStart + arcSpan * progress);
+    return `M ${from.x} ${from.y} A ${radius} ${radius} 0 ${arcSpan * progress > 180 ? 1 : 0} 1 ${to.x} ${to.y}`;
+  };
+  const busy = working || reading || request?.pending === true;
+  const locked = disabled || busy || offline || !active || !foreground || !verified;
+  // Native writes temporarily clear verification. Keep the instrument visually
+  // steady while the operation gate is held; only a settled unavailable state dims.
+  const lastUnavailable = useRef(false);
+  if (!busy && !offline) lastUnavailable.current = disabled || !verified;
+  const unavailable = lastUnavailable.current;
+  const matches = request !== null && request.value === value;
+  const failed = request !== null && !request.pending && !working && (request.rejected || !verified || !matches);
   const settled = request !== null && !request.pending && !working && !failed && matches;
   const fraction = (n: number) => Math.max(0, Math.min(1, (n - min) / (max - min)));
+  const normalize = (n: number) => Math.max(min, Math.min(max, Math.round(n / step) * step));
   const ghost = dragging ? draft : request?.pending ? request.value : null;
-
+  const requested = ghost ?? value;
+  const actualLabel = `Actual ${title.toLowerCase()}: ${format(value, kind)}. ${verified ? 'Readback verified' : 'Unverified'}`;
+  const stopTouch = () => {
+    draggingNow.current = false; gesture.current = null;
+    setDragging(false); notify.current?.(false);
+  };
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    const subscription = AppState.addEventListener('change', state => {
+      setForeground(state === 'active');
+      if (state !== 'active') stopTouch();
+    });
+    return () => { mounted.current = false; draggingNow.current = false; gesture.current = null; notify.current?.(false); subscription.remove(); };
   }, []);
-
-  // A concurrent power/read/pattern operation invalidates a gesture before it can write.
+  useEffect(() => { if (disabled || working || offline || !active || !verified || !foreground) stopTouch(); }, [disabled, working, offline, active, verified, foreground]);
   useEffect(() => {
-    if (disabled) { draggingNow.current = false; setDragging(false); }
-  }, [disabled]);
-
-  // A confirmed request needs no lasting caption; the instrument already shows the readback.
+    if (!request || request.pending || working || reported.current === request) return;
+    reported.current = request;
+    if (settled) {
+      AccessibilityInfo.announceForAccessibility(`${title} ${format(value, kind)} confirmed by your light.`);
+      setRequest(null);
+    }
+  }, [request, working, settled, failed, title, value, kind]);
   useEffect(() => {
-    if (!settled) return;
-    const timer = setTimeout(() => { if (mounted.current) setRequest(null); }, 2400);
-    return () => clearTimeout(timer);
-  }, [settled, request]);
+    if (!readResult || reading || working) return;
+    if (readResult === 'success' && verified) {
+      setReadFailed(false);
+      AccessibilityInfo.announceForAccessibility(`${title} ${format(value, kind)} read from your light.`);
+    } else setReadFailed(true);
+    setReadResult(null);
+  }, [readResult, reading, working, verified, title, value, kind]);
 
-  const normalize = (next: number) => Math.max(min, Math.min(max, Math.round(next / step) * step));
   const commit = async (next: number) => {
     if (locked || committing.current) return;
     const target = normalize(next);
+    stopTouch();
+    if (target === value && verified) { setRequest(null); return; }
     committing.current = true;
-    draggingNow.current = false;
-    setDragging(false);
-    setRequest({ value: target, pending: true, rejected: false });
+    setReadFailed(false); setReadResult(null); setRequest({ value: target, pending: true, rejected: false });
     let rejected = false;
-    try { await onCommit(target); }
-    catch { rejected = true; }
+    try { await onCommit(target); } catch { rejected = true; }
     finally {
       committing.current = false;
       if (mounted.current) setRequest({ value: target, pending: false, rejected });
     }
   };
+  const preview = (next: number) => { const n = normalize(next); draftNow.current = n; setDraft(n); };
+  const fractionOfPad = (x: number) => Math.max(0, Math.min(1, (x - 4) / Math.max(1, size.current.width - 8)));
+  const begin = (event: GestureResponderEvent) => {
+    if (locked || committing.current || (event.nativeEvent.touches?.length ?? 0) > 1) return;
+    const { locationX: x, locationY: y, pageX, pageY } = event.nativeEvent;
+    draggingNow.current = true; setDragging(true); setRequest(null); notify.current?.(true);
+    gesture.current = { startX: x, startY: y, lastX: x, lastY: y, value,
+      pageX: Number.isFinite(pageX) ? pageX : null, pageY: Number.isFinite(pageY) ? pageY : null,
+      width: size.current.width, height: size.current.height, intent: 'pending', moved: false };
+    preview(temperature ? min + fractionOfPad(x) * (max - min) : value);
+  };
+  const move = (event: GestureResponderEvent) => {
+    const g = gesture.current;
+    if (!draggingNow.current || !g || locked) return;
+    if ((event.nativeEvent.touches?.length ?? 0) > 1) { stopTouch(); return; }
+    const native = event.nativeEvent;
+    // Anchor screen coordinates at capture. The responder keeps tracking even
+    // beyond its bounds, without depending on a later event target's local origin.
+    const x = g.pageX !== null && Number.isFinite(native.pageX) ? g.startX + native.pageX - g.pageX : native.locationX;
+    const y = g.pageY !== null && Number.isFinite(native.pageY) ? g.startY + native.pageY - g.pageY : native.locationY;
+    if (Math.hypot(x - g.startX, y - g.startY) < 4 && !g.moved) return;
+    g.moved = true;
+    if (temperature) preview(min + fractionOfPad(x) * (max - min));
+    else {
+      const dx = x - g.lastX, dy = y - g.lastY;
+      if (g.intent === 'pending') g.intent = startsTurning(g, x, y) ? 'arc' : straightIntent(dx, dy);
+      const ax = g.lastX - g.width / 2, ay = g.lastY - g.height * 0.6;
+      const bx = x - g.width / 2, by = y - g.height * 0.6;
+      // A centre crossing or an outward escape continues from this preview and
+      // the previous point. Once linear, latch that axis for the whole gesture.
+      const turningRadius = g.width * 0.43;
+      if (g.intent === 'arc' && (nearestRadius(ax, ay, bx, by) < turningRadius * 0.6
+        || dragsOutward(ax, ay, bx, by, turningRadius))) g.intent = straightIntent(dx, dy);
+      const delta = g.intent === 'arc' ? turn(angle(ax, ay), angle(bx, by)) * 100 / arcSpan
+        : (g.intent === 'horizontal' ? dx : -dy) * 100 / (g.width * 1.25);
+      g.value = Math.max(min, Math.min(max, g.value + delta));
+      preview(g.value);
+    }
+    g.lastX = x; g.lastY = y;
+  };
+  const end = () => {
+    if (!draggingNow.current || !gesture.current || locked) { stopTouch(); return; }
+    const target = draftNow.current, changed = temperature || gesture.current.moved;
+    stopTouch(); if (changed) void commit(target);
+  };
+  const input = {
+    accessible: true, focusable: true, accessibilityRole: 'adjustable' as const,
+    accessibilityLabel: actualLabel,
+    accessibilityHint: temperature ? 'Drag across the whole card. Release to apply. Swipe up or down for 100 kelvin steps.'
+      : 'Turn around the arc, or drag anywhere right or up to increase, left or down to decrease. Release to apply. Swipe up or down for one percent steps.',
+    accessibilityState: { disabled: locked, busy },
+    accessibilityValue: { min, max, now: requested, text: `${format(requested, kind)} requested. Actual ${format(value, kind)}${verified ? ', verified' : ', unverified'}` },
+    accessibilityActions: [{ name: 'increment', label: `Increase ${title.toLowerCase()}` }, { name: 'decrement', label: `Decrease ${title.toLowerCase()}` }],
+    onAccessibilityAction: (event: { nativeEvent: { actionName: string } }) => {
+      if (draggingNow.current) return;
+      if (event.nativeEvent.actionName === 'increment') void commit(value + step);
+      if (event.nativeEvent.actionName === 'decrement') void commit(value - step);
+    },
+    onStartShouldSetResponder: () => !locked && !committing.current,
+    onMoveShouldSetResponder: () => !locked && !committing.current,
+    onResponderStart: (event: GestureResponderEvent) => { if ((event.nativeEvent.touches?.length ?? 0) > 1) stopTouch(); },
+    onResponderGrant: begin, onResponderMove: move, onResponderRelease: end,
+    onTouchCancel: stopTouch, onResponderTerminate: stopTouch, onResponderTerminationRequest: () => !draggingNow.current,
+    onLayout: (event: { nativeEvent: { layout: { width: number; height: number } } }) => { size.current = event.nativeEvent.layout; },
+  };
+  const readAgain = async () => {
+    if (!onReadAgain || committing.current || working) return;
+    stopTouch(); committing.current = true; setReadResult(null); setReading(true);
+    try { await onReadAgain(); if (mounted.current) { setRequest(null); setReadResult('success'); } }
+    catch { if (mounted.current) setReadResult('failure'); }
+    finally { committing.current = false; if (mounted.current) setReading(false); }
+  };
+  const nudge = (increase: boolean) => <Pressable accessibilityRole="button" accessibilityLabel={`${increase ? 'Increase' : 'Decrease'} ${title.toLowerCase()}`}
+    disabled={locked || dragging || (increase ? value >= max : value <= min)}
+    accessibilityState={{ disabled: locked || dragging || (increase ? value >= max : value <= min), busy }}
+    onPress={() => { void commit(value + (increase ? step : -step)); }}
+    style={[s.nudge, temperature ? s.temperatureNudge : s.brightnessNudge,
+      (unavailable || (increase ? value >= max : value <= min)) && s.nudgeDisabled]}>
+    <View style={s.minus} />{increase && <View style={[s.minus, s.plus]} />}
+  </Pressable>;
 
-  const requestLabel = dragging ? `Draft ${format(draft, kind)} · release to apply`
-    : request ? `Requested ${format(request.value, kind)} · ${request.pending || working ? 'checking…'
-      : failed ? 'not confirmed' : matches ? 'readback verified' : 'actual has changed'}`
-      : null;
-  const actualLabel = `Actual ${title.toLowerCase()}: ${format(value, kind)}. ${verified ? 'Readback verified' : 'Unverified'}`;
-
-  // The instrument fits the available width; the page provides room to scroll.
-  const dial = Math.round(Math.max(196, Math.min(width - 96, (height || 852) * 0.33, 288)));
-  const disc = Math.round(dial * 0.46);
-  const radius = dial / 2 - 17;
-  const lit = 0.35 + fraction(value) * 0.65;
-  const ringRgb = verified ? '255, 59, 59' : '255, 181, 158';
-
-  const instrument = temperature ? (
-    <View accessible accessibilityLabel={actualLabel} style={s.rulerHead}>
-      <View accessible={false} style={[s.swatch, { backgroundColor: temperatureSwatch(value) }]} />
-      <Text accessible={false} importantForAccessibility="no" style={s.rulerValue} maxFontSizeMultiplier={1.6} numberOfLines={1}>{format(value, kind)}</Text>
-    </View>
-  ) : (
-    <View accessible accessibilityLabel={actualLabel} pointerEvents="none"
-      style={[s.well, { width: dial, height: dial, borderRadius: dial / 2 }, locked && s.dimmed]}>
-      <View style={[s.cone, { width: dial * 0.9, height: dial * 0.9, borderRadius: dial * 0.45, opacity: lit }]} />
-      {[0.97, 0.86, 0.66].map((scale, index) => <View key={scale} style={{
-        position: 'absolute', width: dial * scale, height: dial * scale, borderRadius: dial * scale / 2,
-        borderWidth: index === 0 ? 2 : 1.25, borderColor: `rgba(${ringRgb}, ${lit * (1 - index * 0.22)})`,
-        boxShadow: `0 0 ${Math.round(8 + lit * 14)}px rgba(${ringRgb}, ${lit * 0.65}), inset 0 0 ${Math.round(3 + lit * 6)}px rgba(${ringRgb}, ${lit * 0.6})`,
-      }} />)}
-      {Array.from({ length: dialTicks }, (_, i) => {
-        const at = i / (dialTicks - 1);
-        const on = value > 0 && at <= fraction(value) + 0.0001;
-        const major = i % 10 === 0;
-        const h = major ? 14 : 9;
-        return <View key={i} style={[s.tick, {
-          left: dial / 2 - 1.5, top: dial / 2 - h / 2, height: h,
-          transform: [{ rotate: `${-135 + 270 * at}deg` }, { translateY: -radius }],
-        }, on ? [s.tickOn, !verified && s.tickUnverified] : s.tickOff]} />;
-      })}
-      {ghost !== null && <View style={[s.ghostTick, {
-        left: dial / 2 - 4, top: dial / 2 - 12,
-        transform: [{ rotate: `${-135 + 270 * fraction(ghost)}deg` }, { translateY: -radius }],
-      }]} />}
-      <View style={[s.disc, { width: disc, height: disc, borderRadius: disc / 2 }]}>
-        <Text style={[s.discValue, { fontSize: Math.round(disc * 0.3), lineHeight: Math.round(disc * 0.38) }]}
-          maxFontSizeMultiplier={1.15} numberOfLines={1} adjustsFontSizeToFit>{format(value, kind)}</Text>
-      </View>
-    </View>
-  );
-
-  return (
-    <View style={[s.control, temperature && s.ruler]}>
-      {instrument}
-      <View style={s.row}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Decrease ${title.toLowerCase()}`}
-          accessibilityState={{ disabled: locked || value <= min }} disabled={locked || value <= min}
-          onPress={() => { void commit(value - nudge); }}
-          style={({ pressed }) => [s.nudge, (locked || value <= min) && s.dimmed, pressed && s.pressed]}>
-          <View style={s.minus} />
-        </Pressable>
-        <View style={[s.groove, locked && s.dimmed]}>
-          <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={s.trackInset}>
-            {temperature ? <View style={s.trough}>
-              {Array.from({ length: rulerTicks }, (_, i) => {
-                const at = i / (rulerTicks - 1);
-                const nearest = Math.round(fraction(value) * (rulerTicks - 1)) === i;
-                return <View key={i} style={[s.rulerTick, at <= fraction(value) + 0.0001 ? { backgroundColor: temperatureSwatch(min + at * (max - min)) } : s.rulerTickOff,
-                  nearest && s.rulerTickActual]} />;
-              })}
-            </View> : <View style={s.channel}>
-              <View style={[s.channelFill, { width: `${fraction(value) * 100}%` }]} />
-            </View>}
-            {ghost !== null && <View style={[s.ghostPin, { left: `${fraction(ghost) * 100}%` }]} />}
+  return <View style={s.control}>
+    {temperature ? <View style={s.temperatureControl}>
+      <View {...input} testID="white-balance-pad" style={[s.temperaturePad, unavailable && s.dimmed]}>
+        <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={s.padArt}>
+          <View style={s.temperatureHeading}><Text style={s.controlLabel}>White balance</Text>
+            <Text style={s.rulerValue} maxFontSizeMultiplier={1.4} numberOfLines={1} adjustsFontSizeToFit>{format(value, kind)}</Text></View>
+          <View style={s.rail}>
+            <View style={[s.actualPin, { left: `${fraction(value) * 98 + 1}%` }]} />
+            {ghost !== null && <View testID="white-balance-preview-tick" style={[s.ghostPin, { left: `${fraction(ghost) * 98 + 1}%` }]} />}
           </View>
-          <Slider accessibilityLabel={`Requested ${title.toLowerCase()}`} accessibilityRole="adjustable"
-            hitSlop={8}
-            accessibilityHint={`Adjust in ${temperature ? '100 kelvin' : 'one percent'} steps. Release to apply. The actual value is shown separately.`}
-            accessibilityState={{ disabled: locked, busy: request?.pending === true }}
-            accessibilityValue={{ min, max, now: thumb, text: `${format(thumb, kind)} requested. Actual ${format(value, kind)}${verified ? ', verified' : ', unverified'}` }}
-            minimumValue={min} maximumValue={max} step={step} value={thumb} disabled={locked}
-            onSlidingStart={(next) => {
-              if (!locked) { draggingNow.current = true; setDraft(normalize(next)); setDragging(true); }
-            }}
-            onValueChange={(next) => {
-              if (locked) return;
-              setDraft(normalize(next));
-              // Android accessibility/keyboard adjustments have no touch-release event.
-              // A touch gesture only writes in onSlidingComplete.
-              if (!draggingNow.current) void commit(next);
-            }}
-            onSlidingComplete={(next) => { void commit(next); }}
-            minimumTrackTintColor="transparent" maximumTrackTintColor="transparent"
-            thumbTintColor={temperature ? 'transparent' : locked ? color.muted : color.text} style={s.slider} />
+          <View style={s.padFoot}><Text style={s.padLabel}>Warm</Text><Text style={s.padLabel}>Cool</Text></View>
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Increase ${title.toLowerCase()}`}
-          accessibilityState={{ disabled: locked || value >= max }} disabled={locked || value >= max}
-          onPress={() => { void commit(value + nudge); }}
-          style={({ pressed }) => [s.nudge, (locked || value >= max) && s.dimmed, pressed && s.pressed]}>
-          <View style={s.minus} /><View style={[s.minus, s.plus]} />
-        </Pressable>
       </View>
-      {requestLabel && <View style={s.status}>
-        {temperature && (dragging || request) && <View accessible={false} style={[s.swatch, s.swatchSmall, {
-          backgroundColor: temperatureSwatch(dragging ? draft : request!.value),
-        }]} />}
-        {requestLabel && <Text accessibilityLiveRegion={dragging ? 'none' : 'polite'} style={[s.statusText, failed && s.warning]}>{requestLabel}</Text>}
-      </View>}
-    </View>
-  );
+      <View style={s.temperatureSteps}>{nudge(false)}{nudge(true)}</View>
+    </View> : <View style={[s.gauge, { width: dial, height: dialHeight }]}>
+      <View {...input} testID="brightness-dial" style={[s.arcInput, unavailable && s.dimmed]}>
+        <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={s.dialArt}>
+          <Svg width={dial} height={dialHeight} style={StyleSheet.absoluteFill}>
+            <Defs><LinearGradient id="brightnessBloom" gradientUnits="userSpaceOnUse" x1={0} y1={dialHeight} x2={dial} y2={0}>
+              <Stop offset="0%" stopColor="#F8B98B" /><Stop offset="48%" stopColor="#F89C60" />
+              <Stop offset="100%" stopColor="#F18142" />
+            </LinearGradient></Defs>
+            <Path d={arcPath(1)} stroke="#FFF8F0" strokeOpacity={0.4} strokeWidth={26} strokeLinecap="round" fill="none" />
+            {value > 0 && <Path d={arcPath(fraction(value))} stroke="url(#brightnessBloom)"
+              strokeOpacity={unavailable ? 0.35 : 0.9} strokeWidth={26} strokeLinecap="round" fill="none" />}
+          </Svg>
+          {Array.from({ length: 12 }, (_, i) => {
+            const at = i / 11, h = i % 3 === 0 ? 11 : 6;
+            return <View key={`tick-${i}`} style={[s.tick, { left: cx - 1, top: cy - h / 2, height: h,
+              transform: [{ rotate: `${arcStart + arcSpan * at}deg` }, { translateY: -(radius - 22) }] }]} />;
+          })}
+          {ghost !== null && <View testID="brightness-preview-tick" style={[s.ghostTick, { left: cx - 2, top: cy - 15,
+            transform: [{ rotate: `${arcStart + arcSpan * fraction(ghost)}deg` }, { translateY: -radius }] }]} />}
+          <View style={[s.gaugeReading, { top: cy - 41 }]}>
+            <Text style={s.gaugeValue} maxFontSizeMultiplier={1.3} numberOfLines={1} adjustsFontSizeToFit>{format(value, kind)}</Text>
+            <Text style={s.controlLabel}>Brightness</Text>
+          </View>
+        </View>
+      </View>
+      <View style={s.brightnessDecrease}>{nudge(false)}</View><View style={s.brightnessIncrease}>{nudge(true)}</View>
+    </View>}
+    {!recoveryVisible && !offline && (!busy || reading) && (failed || !verified || readFailed || reading) && <View style={s.failure} accessibilityLiveRegion="polite">
+      <Text style={s.failureTitle}>{failed ? `${format(request!.value, kind)} not confirmed` : readFailed ? 'Readback failed' : 'Last reading · unconfirmed'}</Text>
+      {onReadAgain && <CircleAction label={`Read ${title.toLowerCase()} again`} icon="refresh" feedback={reading ? 'pending' : 'idle'} disabled={working || reading}
+        onPress={() => { void readAgain(); }} />}
+    </View>}
+  </View>;
 }
 
-const glassFace = {
-  backgroundColor: 'rgba(42, 8, 8, 0.55)',
-  backgroundImage: 'radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 228, 228, 0.22) 0%, rgba(255, 228, 228, 0) 100%)',
-  boxShadow: 'inset 0 1px 0 rgba(255, 232, 232, 0.5), inset 0 0 0 1px rgba(255, 200, 200, 0.14), '
-    + 'inset 0 -8px 14px -7px rgba(255, 170, 170, 0.32), 0 8px 18px -8px rgba(0, 0, 0, 0.6)',
-};
-
 const s = StyleSheet.create({
-  control: { alignItems: 'center', gap: 22, width: '100%' },
-  ruler: { gap: 16 },
-  well: { alignItems: 'center', justifyContent: 'center', backgroundColor: '#050101',
-    backgroundImage: 'radial-gradient(circle closest-side, rgba(40, 4, 4, 1) 0%, rgba(8, 1, 1, 1) 55%, rgba(120, 10, 10, 0.75) 100%)',
-    boxShadow: 'inset 0 8px 18px rgba(0, 0, 0, 0.95), inset 0 -2px 0 rgba(255, 150, 150, 0.12), 0 1.5px 0 rgba(255, 200, 200, 0.35), '
-      + '0 0 0 10px rgba(30, 4, 4, 0.55), 0 0 0 11px rgba(255, 170, 170, 0.16), 0 26px 40px -14px rgba(0, 0, 0, 0.9)' },
-  cone: { position: 'absolute', backgroundImage: 'radial-gradient(circle closest-side, rgba(255, 40, 40, 0.4) 0%, rgba(255, 40, 40, 0.35) 20%, rgba(255, 40, 40, 0.24) 40%, rgba(255, 40, 40, 0.11) 60%, rgba(255, 40, 40, 0.025) 80%, rgba(255, 40, 40, 0) 100%)' },
-  tick: { position: 'absolute', width: 3, borderRadius: 1.5 },
-  tickOn: { backgroundColor: '#FF4A4A', boxShadow: '0 0 6px rgba(255, 40, 40, 0.95)' },
-  tickUnverified: { backgroundColor: '#FFB59E', boxShadow: '0 0 12px rgba(255, 181, 158, 0.65)' },
-  tickOff: { backgroundColor: 'rgba(255, 140, 140, 0.3)' },
-  ghostTick: { position: 'absolute', width: 8, height: 24, borderRadius: 4, borderWidth: 2, borderColor: '#FFFFFF',
-    backgroundColor: 'rgba(255, 255, 255, 0.15)', boxShadow: '0 0 10px rgba(255, 255, 255, 0.8)' },
-  disc: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, backgroundColor: '#F2EFEF',
-    backgroundImage: 'radial-gradient(circle at 38% 30%, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 1) 28%, rgba(222, 214, 214, 1) 74%, rgba(176, 164, 164, 1) 100%)',
-    boxShadow: '0 0 0 3px rgba(18, 2, 2, 0.95), 0 0 22px 4px rgba(255, 52, 52, 0.6), inset 0 -4px 8px rgba(0, 0, 0, 0.2)' },
-  discValue: { color: color.ink, fontFamily: font.semibold, fontVariant: ['tabular-nums'], letterSpacing: -1, textAlign: 'center' },
-  rulerHead: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32 },
-  rulerValue: { color: color.text, fontFamily: font.semibold, fontSize: 22, lineHeight: 30, fontVariant: ['tabular-nums'] },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, width: '100%' },
-  nudge: { width: minimumTouchTarget, height: minimumTouchTarget, borderRadius: minimumTouchTarget / 2, alignItems: 'center', justifyContent: 'center', ...glassFace },
-  minus: { width: 14, height: 2.5, borderRadius: 1.25, backgroundColor: color.text },
-  plus: { position: 'absolute', transform: [{ rotate: '90deg' }] },
-  groove: { flex: 1, height: 56, borderRadius: 28, justifyContent: 'center', backgroundColor: '#0B0202',
-    boxShadow: 'inset 0 4px 10px rgba(0, 0, 0, 0.95), inset 0 -1.5px 0 rgba(255, 170, 170, 0.22), 0 1px 0 rgba(255, 200, 200, 0.18)' },
-  trackInset: { position: 'absolute', left: 16, right: 16, top: 0, bottom: 0, justifyContent: 'center' },
-  channel: { height: 8, borderRadius: 4, backgroundColor: 'rgba(255, 90, 90, 0.14)' },
-  channelFill: { height: 8, borderRadius: 4, backgroundColor: '#FF3B3B', boxShadow: '0 0 10px rgba(255, 40, 40, 0.9)',
-    backgroundImage: 'linear-gradient(90deg, rgba(120, 10, 10, 1) 0%, rgba(255, 59, 59, 1) 100%)' },
-  trough: { height: 30, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  rulerTick: { width: 4, height: 16, borderRadius: 2 },
-  rulerTickOff: { backgroundColor: 'rgba(255, 190, 190, 0.22)' },
-  rulerTickActual: { height: 30, width: 5, borderRadius: 2.5, boxShadow: '0 0 10px rgba(255, 255, 255, 0.9)' },
-  ghostPin: { position: 'absolute', width: 4, height: 38, marginLeft: -2, borderRadius: 2, borderWidth: 1.5, borderColor: '#FFFFFF', backgroundColor: 'rgba(255, 255, 255, 0.2)' },
-  slider: { width: '100%', height: 56 },
-  swatch: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: 'rgba(255, 255, 255, 0.7)' },
-  swatchSmall: { width: 10, height: 10, borderRadius: 5 },
-  status: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 20 },
-  statusText: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 19, textAlign: 'center', flexShrink: 1 },
-  warning: { color: color.error },
-  dimmed: { opacity: 0.5 },
-  pressed: { opacity: 0.7, transform: [{ scale: 0.96 }] },
+  control: { alignItems: 'center', width: '100%' },
+  gauge: { position: 'relative', alignSelf: 'center' },
+  arcInput: { width: '100%', height: '100%' },
+  dialArt: { width: '100%', height: '100%' },
+  tick: { position: 'absolute', width: 2, borderRadius: 1, backgroundColor: 'rgba(171,112,81,0.26)' },
+  ghostTick: { position: 'absolute', width: 4, height: 30, borderRadius: 2, backgroundColor: '#705342' },
+  gaugeReading: { position: 'absolute', left: 58, right: 58, alignItems: 'center', gap: 2 },
+  gaugeValue: { fontFamily: font.mono, fontSize: 46, lineHeight: 60, color: color.text, includeFontPadding: false, fontVariant: ['tabular-nums'], textAlign: 'center' },
+  controlLabel: { ...typography.label, color: color.text },
+  brightnessDecrease: { position: 'absolute', left: 48, bottom: 0 }, brightnessIncrease: { position: 'absolute', right: 48, bottom: 0 },
+  nudge: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,253,249,0.42)' },
+  brightnessNudge: { width: 60, height: 56, borderRadius: 28 }, temperatureNudge: { width: 48, height: 48, borderRadius: 24 },
+  minus: { width: 16, height: 2, borderRadius: 1, backgroundColor: color.text }, plus: { position: 'absolute', transform: [{ rotate: '90deg' }] },
+  temperatureControl: { position: 'relative', width: '100%' },
+  temperaturePad: { width: '100%', minHeight: 128 },
+  padArt: { width: '100%', minHeight: 128, paddingHorizontal: 0, paddingTop: 2, paddingBottom: 2 },
+  temperatureHeading: { paddingRight: 112, gap: 2, minHeight: 70 },
+  rulerValue: { ...typography.value, fontSize: 28, lineHeight: 38, color: color.text },
+  temperatureSteps: { position: 'absolute', right: 0, top: 5, flexDirection: 'row', gap: 8 },
+  rail: { height: 6, marginTop: 9, marginHorizontal: 0, borderRadius: 3, backgroundColor: 'rgba(255,253,249,0.4)' },
+  actualPin: { position: 'absolute', top: -4, width: 5, height: 14, marginLeft: -2.5, borderRadius: 2.5, backgroundColor: '#FFFDF9' },
+  ghostPin: { position: 'absolute', top: -6, width: 3, height: 18, marginLeft: -1.5, borderRadius: 1.5, borderWidth: 1, borderColor: '#705342' },
+  padFoot: { minHeight: 30, marginTop: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  padLabel: { ...typography.caption, color: color.muted },
+  failure: { width: '100%', minHeight: 52, marginTop: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 },
+  failureTitle: { ...typography.label, color: color.error, flex: 1, minWidth: 120 },
+  dimmed: { opacity: 0.72 }, nudgeDisabled: { opacity: 0.4 },
 });

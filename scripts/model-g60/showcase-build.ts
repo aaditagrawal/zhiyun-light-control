@@ -1,21 +1,11 @@
 import { createHash } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
-// Builds the offline touch-rotatable G60 showcase: showcase.ts and Three.js
-// (build-only) are bundled and minified, the actual g60.glb is embedded as
-// base64, and the page is written as an Android APK asset, a fixture-only
-// TypeScript string and a standalone viewer.html for browser QA.
-const started = performance.now();
+// The Android plugin copies this single self-contained asset at prebuild time.
 const root = resolve(import.meta.dir, '../..');
 const glbPath = resolve(root, 'apps/android/assets/g60/g60.glb');
-const documentPath = resolve(root, 'apps/android/src/showcase/document.ts');
 const assetPath = resolve(root, 'apps/android/assets/g60/showcase.html');
-const viewerPath = resolve(root, 'artifacts/showcase-20261025/viewer.html');
-
 const glb = new Uint8Array(await Bun.file(glbPath).arrayBuffer());
-const glbSha256 = createHash('sha256').update(glb).digest('hex');
-const three = (await Bun.file(resolve(import.meta.dir, 'node_modules/three/package.json')).json()).version as string;
 
 const result = await Bun.build({
   entrypoints: [resolve(import.meta.dir, 'showcase.ts')],
@@ -33,8 +23,8 @@ if (/<!--|<script/i.test(bundle)) throw new Error('Bundle contains an inline-scr
 const model = Buffer.from(glb).toString('base64');
 
 const background = [
-  'radial-gradient(ellipse 105% 65% at 50% 30%,rgba(223,33,33,.95) 0%,rgba(216,34,33,.84) 20%,rgba(194,36,34,.6) 40%,rgba(150,23,22,.29) 60%,rgba(97,11,10,.075) 80%,rgba(97,11,10,0) 100%)',
-  'radial-gradient(ellipse 120% 90% at 50% 40%,#8D1212 0%,#610B0A 45%,#290605 78%,#150505 100%)',
+  'radial-gradient(ellipse 90% 66% at 50% 42%,rgba(255,205,170,.44) 0%,rgba(255,214,188,.3) 30%,rgba(255,225,208,.12) 60%,rgba(255,225,208,0) 100%)',
+  'linear-gradient(#F8F5F0,#F8F5F0)',
 ].join(',');
 const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src blob: data:";
 const html = `<!doctype html>
@@ -50,15 +40,16 @@ window.ReactNativeWebView?.postMessage(JSON.stringify({type:'progress',phase:'bo
 </script>
 <title>G60</title>
 <style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background-color:#150505;background-image:${background};-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
-#halo{position:fixed;left:50%;top:50%;width:120vmin;height:120vmin;transform:translate(-50%,-50%) scale(.85);border-radius:50%;background:radial-gradient(circle,rgba(255,96,72,.34) 0%,rgba(223,33,33,.2) 32%,rgba(97,11,10,0) 68%);opacity:0;transition:opacity .9s ease,transform 1.2s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background-color:#F8F5F0;background-image:${background};-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+#halo{position:fixed;left:50%;top:50%;width:120vmin;height:120vmin;transform:translate(-50%,-50%) scale(.85);border-radius:50%;background:radial-gradient(circle,rgba(255,210,177,.3) 0%,rgba(255,220,196,.16) 32%,rgba(255,230,212,0) 68%);opacity:0;transition:opacity .9s ease,transform 1.2s cubic-bezier(.2,.8,.2,1);pointer-events:none}
 #g60{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;opacity:0;transition:opacity .7s ease;cursor:grab}
 #g60:active{cursor:grabbing}
-#pulse{position:fixed;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;border:3px solid rgba(255,227,224,.75);box-shadow:0 0 24px rgba(255,90,70,.7);animation:pulse 1.4s ease-in-out infinite;transition:opacity .4s ease;pointer-events:none}
+#pulse{position:fixed;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;border:2px solid rgba(205,136,93,.4);box-shadow:0 0 24px rgba(238,170,125,.15);animation:pulse 1.4s ease-in-out infinite;transition:opacity .4s ease;pointer-events:none}
 @keyframes pulse{0%,100%{transform:scale(.8);opacity:.35}50%{transform:scale(1);opacity:1}}
 .ready #g60{opacity:1}.ready #halo{opacity:1;transform:translate(-50%,-50%) scale(1)}.ready #pulse,.failed #pulse{opacity:0;animation:none}
 @media (prefers-reduced-motion:reduce){#pulse{animation:none;opacity:.8}#g60,#halo{transition:none}}
 html.inline,html.inline body{background:none transparent}.inline #halo,.inline #pulse{display:none}
+.inline #g60{-webkit-mask-image:radial-gradient(ellipse closest-side,#000 86%,transparent 100%);mask-image:radial-gradient(ellipse closest-side,#000 86%,transparent 100%)}
 </style></head><body>
 <div id="halo"></div><div id="pulse"></div>
 <canvas id="g60" role="img" aria-label="Rotatable G60 illustration. Drag to turn, pinch to zoom."></canvas>
@@ -68,30 +59,5 @@ html.inline,html.inline body{background:none transparent}.inline #halo,.inline #
 `;
 const htmlSha256 = createHash('sha256').update(html).digest('hex');
 
-const source = `// Generated by scripts/model-g60/showcase-build.ts — do not edit by hand.
-// Rebuild: cd scripts/model-g60 && bun install --frozen-lockfile && bun run build:showcase
-// Fixture-only HTML export. Android loads the matching bundled showcase.html asset.
-// Variants: no hash (fullscreen), #reduce-motion, #inline and #inline-reduce-motion
-// (transparent page, no halo or loading pulse). Fixtures without a hash may inject
-// window.__LIGHTTIME_INLINE__ = true and window.__LIGHTTIME_REDUCED_MOTION__ = true.
-// Renderer: scripts/model-g60/showcase.ts with ruby.ts lighting; Three.js ${three}
-// (MIT) is bundled at build time only and is not an app dependency.
-// Model: apps/android/assets/g60/g60.glb, ${glb.byteLength} bytes, sha256 ${glbSha256},
-// embedded as base64. No network, remote fonts or CDNs. The model is an
-// illustration and never reflects or changes a physical light.
-// Messages to native: {type:'ready'}, {type:'error',message}, {type:'state',spinning}, {type:'progress',phase},
-// {type:'interaction'}. Commands: window.G60Showcase.command('front'|'back'|'reset'|
-// 'spin'|'pause'|'resume'|'dispose'), or a message {type:'lighttime-showcase-command',action}.
-// Document: ${html.length} characters, sha256 ${htmlSha256}.
-export const SHOWCASE_MODEL_SHA256 = '${glbSha256}';
-export const SHOWCASE_HTML: string = ${JSON.stringify(html)};
-`;
-
-await mkdir(dirname(documentPath), { recursive: true });
-await mkdir(dirname(viewerPath), { recursive: true });
-await Bun.write(documentPath, source);
 await Bun.write(assetPath, html);
-await Bun.write(viewerPath, html);
-const kib = (n: number) => `${(n / 1024).toFixed(0)} KiB`;
-console.log(`Showcase: ${kib(html.length)} HTML (script ${kib(bundle.length)}, model ${kib(model.length)} base64), document.ts ${kib(source.length)}, ${Math.round(performance.now() - started)} ms`);
-console.log(`  ${documentPath}\n  ${viewerPath}`);
+console.log(`Built offline G60 viewer (${html.length} characters, SHA-256 ${htmlSha256})`);

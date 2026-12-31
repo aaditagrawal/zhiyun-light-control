@@ -3,7 +3,8 @@ export const SHOWCASE_ASSET_URL = 'file:///android_asset/lighttime-showcase.html
 /** The only document variants: fullscreen or transparent inline, each with an optional reduced-motion start. */
 export const SHOWCASE_VARIANTS = ['', '#reduce-motion', '#inline', '#inline-reduce-motion'] as const;
 export const SHOWCASE_LOAD_PHASES = ['bootstrap', 'renderer', 'model', 'materials', 'rig', 'compiled'] as const;
-export type ShowcaseEvent = { type: 'ready' | 'interaction' | 'error' } | { type: 'state'; spinning: boolean }
+export type ShowcaseEvent = { type: 'ready' | 'interaction' | 'error' | 'expand' } | { type: 'state'; spinning: boolean }
+  | { type: 'gesture'; active: boolean }
   | { type: 'progress'; phase: typeof SHOWCASE_LOAD_PHASES[number] };
 
 export function showcaseUri({ inline = false, reducedMotion = false }: { inline?: boolean; reducedMotion?: boolean }): string {
@@ -16,7 +17,10 @@ export function parseShowcaseEvent(raw: string): ShowcaseEvent | null {
   try {
     const event: unknown = JSON.parse(raw);
     if (!event || typeof event !== 'object' || !('type' in event)) return null;
-    if (event.type === 'ready' || event.type === 'interaction' || event.type === 'error') return { type: event.type };
+    if (event.type === 'ready' || event.type === 'interaction' || event.type === 'error' || event.type === 'expand') return { type: event.type };
+    if (event.type === 'gesture' && 'active' in event && typeof event.active === 'boolean') {
+      return { type: 'gesture', active: event.active };
+    }
     if (event.type === 'progress' && 'phase' in event && typeof event.phase === 'string'
       && SHOWCASE_LOAD_PHASES.includes(event.phase as typeof SHOWCASE_LOAD_PHASES[number])) {
       return { type: 'progress', phase: event.phase as typeof SHOWCASE_LOAD_PHASES[number] };
@@ -30,6 +34,14 @@ export function parseShowcaseEvent(raw: string): ShowcaseEvent | null {
 
 export function showcaseCommandScript(action: ShowcaseCommand): string {
   return `window.G60Showcase?.command(${JSON.stringify(action)});true;`;
+}
+
+export type LampPreview = { brightness: number; cct: number };
+
+/** Serialize numbers only. Viewer messages cannot call the BLE controller. */
+export function lampPreviewScript({ brightness, cct }: LampPreview): string | null {
+  if (!Number.isFinite(brightness) || !Number.isFinite(cct)) return null;
+  return `window.G60Showcase?.light(${brightness},${cct});true;`;
 }
 
 export function isShowcaseNavigation(url: string): boolean {
@@ -46,6 +58,7 @@ type Touch = { identifier: string | number };
 export class TouchLock {
   private readonly touches = new Set<string>();
   private locked = false;
+  private pageActive = false;
 
   constructor(private readonly notify: (locked: boolean) => void) {}
 
@@ -59,11 +72,20 @@ export class TouchLock {
 
   end(changed: readonly Touch[], remaining: number) {
     for (const touch of changed) this.touches.delete(String(touch.identifier));
-    if (this.touches.size === 0 || remaining === 0) this.release();
+    if (remaining === 0) this.touches.clear();
+    if (this.touches.size === 0 && !this.pageActive) this.release();
+  }
+
+  /** Page pointer events back up native bubbling; its final end also clears a missed native end. */
+  page(active: boolean) {
+    this.pageActive = active;
+    if (active) this.set(true);
+    else this.release();
   }
 
   release() {
     this.touches.clear();
+    this.pageActive = false;
     this.set(false);
   }
 
@@ -71,5 +93,57 @@ export class TouchLock {
     if (this.locked === next) return;
     this.locked = next;
     this.notify(next);
+  }
+}
+
+/** Two short, nearby one-pointer taps. Travel, a second finger or cancellation breaks the sequence. */
+export class DoubleTapGesture {
+  private readonly contacts = new Map<number, { x: number; y: number; at: number; valid: boolean }>();
+  private previous: { x: number; y: number; at: number } | null = null;
+  private multiple = false;
+
+  down(id: number, x: number, y: number, at: number) {
+    if (this.contacts.size) {
+      this.multiple = true;
+      this.previous = null;
+      for (const contact of this.contacts.values()) contact.valid = false;
+    }
+    this.contacts.set(id, { x, y, at, valid: !this.multiple });
+  }
+
+  move(id: number, x: number, y: number) {
+    const contact = this.contacts.get(id);
+    if (contact && Math.hypot(x - contact.x, y - contact.y) > 10) {
+      contact.valid = false;
+      this.previous = null;
+    }
+  }
+
+  up(id: number, x: number, y: number, at: number): boolean {
+    this.move(id, x, y);
+    const contact = this.contacts.get(id);
+    if (!contact) return false;
+    this.contacts.delete(id);
+    if (this.multiple || this.contacts.size) {
+      if (!this.contacts.size) this.multiple = false;
+      this.previous = null;
+      return false;
+    }
+    if (!contact.valid || at < contact.at || at - contact.at > 220) {
+      this.previous = null;
+      return false;
+    }
+    const previous = this.previous;
+    this.previous = null;
+    if (previous && contact.at >= previous.at && at - previous.at <= 300
+      && Math.hypot(x - previous.x, y - previous.y) <= 24) return true;
+    this.previous = { x, y, at };
+    return false;
+  }
+
+  cancel() {
+    this.contacts.clear();
+    this.previous = null;
+    this.multiple = false;
   }
 }

@@ -1,22 +1,48 @@
+import { Emitter } from './emitter';
+import { updateTurntable } from './lighting';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { METRES_PER_UNIT } from './model';
-import { createRubyRig, RUBY, type RubyOptions } from './ruby';
+import { createRubyRig, RUBY, FLOOR_Y, type RubyOptions } from './ruby';
+import { DoubleTapGesture } from '../../apps/android/src/showcase/bridge';
 
 // Touch-rotatable G60 showcase for the Android WebView, bundled by
 // showcase-build.ts into one offline HTML document with the embedded g60.glb.
-// The model is an illustration: it never reads, writes or mirrors a real light.
+// Only numeric previews enter this local viewer. It cannot control hardware.
 //
-// The model turns on a turntable (yaw) while the camera keeps the ruby hero
-// azimuth and only changes elevation, so the pale key and scarlet rims stay
-// where they flatter the product from every side.
+// The model turns on a turntable (yaw) while the camera keeps the product
+// azimuth and only changes elevation. Broad warm-neutral studio reflections
+// reveal the black metal without colouring the whole product scarlet.
 
 type Action = 'front' | 'back' | 'reset' | 'spin' | 'pause' | 'resume' | 'dispose';
-type Outgoing = { type: 'ready' } | { type: 'error'; message: string } | { type: 'state'; spinning: boolean } | { type: 'interaction' } | { type: 'progress'; phase: string };
+type Outgoing = { type: 'ready' | 'expand' } | { type: 'error'; message: string } | { type: 'state'; spinning: boolean }
+  | { type: 'interaction' } | { type: 'progress'; phase: string } | { type: 'gesture'; active: boolean };
 
 const ACTIONS: readonly Action[] = ['front', 'back', 'reset', 'spin', 'pause', 'resume', 'dispose'];
-const HERO = { yaw: 0, elevation: RUBY.camera.el, zoom: 1 };
+// Keep the original model and camera; this page has its own light studio preset
+// so the archived ruby stills and their rebuild remain unchanged.
+const STUDIO: RubyOptions = {
+  ...RUBY,
+  exposure: 1.08, environment: .9,
+  horizon: { color: '#E2D9CF', intensity: .55 },
+  key: { color: '#FFF7ED', intensity: 2.1, az: -45, el: 50 },
+  lamps: [
+    { name: 'Warm key softbox', color: '#FFF6EC', intensity: 2.6, env: 18, az: -58, el: 52, w: 4, h: 3 },
+    { name: 'Soft edge strip', color: '#F3F6FA', intensity: 0, env: 13, az: 57, el: -18, w: .5, h: 3 },
+    { name: 'Peach top reflection', color: '#FFE0C5', intensity: 0, env: 10, az: 159, el: 31, w: 3, h: .8 },
+    { name: 'Neutral back reflection', color: '#E9EDF5', intensity: 0, env: 8, az: 212, el: -16, w: 9, h: 4.5 },
+    { name: 'Silver sweep', color: '#FFF7F0', intensity: 0, env: 3, az: -40, el: -32, w: 5, h: 1.6 },
+    { name: 'Front sheen', color: '#FFF0E4', intensity: 0, env: 4, az: -62, el: -16, w: 3, h: 3 },
+    { name: 'Cool side fill', color: '#E6EFF9', intensity: 1, env: 0, az: 75, el: 12, w: 2, h: 2 },
+    { name: 'Warm left rim', color: '#FFE9D5', intensity: 2.2, env: 0, az: -105, el: -5, w: 1.2, h: 4, shadow: true },
+    { name: 'Peach side wash', color: '#FFE2CB', intensity: 1.8, env: 0, az: 140, el: 25, w: 1.5, h: 2.5, distance: 3 },
+    { name: 'Soft top wash', color: '#FFF2E6', intensity: 2, env: 0, az: -160, el: 30, w: 2.5, h: 1, distance: 3 },
+  ],
+  shadow: { opacity: .18, contact: .36 },
+  cob: .62,
+};
+const HERO = { yaw: 0, elevation: STUDIO.camera.el, zoom: 1 };
 // `#inline` (or an injected `window.__LIGHTTIME_INLINE__ = true`) renders the same
 // rig on a transparent page inside the app's own artwork, with a tighter fit and
 // a narrower zoom range because that view has no Reset control.
@@ -26,7 +52,7 @@ const LIMITS = { elevation: [-50, 80], zoom: INLINE ? [.8, 1.5] : [.55, 1.7] } a
 const SPIN_DEG_PER_S = 8;
 const RESUME_AFTER_MS = 2600;
 const MAX_DPR = 1.5;
-const PADDING = INLINE ? 1.03 : 1.1;
+const PADDING = INLINE ? 1.12 : 1.1;
 // A confirmed software WebGL rasteriser (SwiftShader, llvmpipe, emulators)
 // keeps the same model, materials, lights, environment and contact shadow but
 // renders at 1x without MSAA or realtime shadow-map passes, at a capped rate.
@@ -59,6 +85,13 @@ let contextLost = false;
 let frame = 0;
 let lastTime = 0;
 let frames = 0;
+const emitter = new Emitter();
+
+function light(brightness: number, kelvin: number) {
+  if (disposed || !emitter.set(brightness, kelvin)) return false;
+  requestRender();
+  return true;
+}
 let lastInteraction = 0;
 let resumeTimer = 0;
 
@@ -107,6 +140,7 @@ function post(message: Outgoing) {
 function fail(error: unknown) {
   if (failed || disposed) return;
   failed = true;
+  cancelGestures();
   stopLoop();
   console.error('G60 showcase', error);
   document.body.classList.add('failed');
@@ -125,7 +159,7 @@ function running() {
   return ready && !failed && !disposed && !lifecyclePaused && !hidden && !contextLost;
 }
 function settled() {
-  return Math.abs(target.yaw - view.yaw) < .01 && Math.abs(target.elevation - view.elevation) < .01
+  return emitter.settled && Math.abs(target.yaw - view.yaw) < .01 && Math.abs(target.elevation - view.elevation) < .01
     && Math.abs(target.zoom - view.zoom) < .0005 && Math.abs(motion.yaw) < .01 && Math.abs(motion.elevation) < .01;
 }
 
@@ -178,14 +212,15 @@ function step(dt: number, now: number) {
     view.elevation += (target.elevation - view.elevation) * k;
     view.zoom += (target.zoom - view.zoom) * ease(dt, 10);
   }
+  emitter.step(reducedMotion ? 1 : ease(dt, 7));
   // Keep angles bounded without a visible jump.
   if (Math.abs(view.yaw) > 3600) { const wrap = Math.round(view.yaw / 360) * 360; view.yaw -= wrap; target.yaw -= wrap; }
 }
 
 function draw() {
   if (!renderer || !scene || !camera || !turntable) return;
-  turntable.rotation.y = THREE.MathUtils.degToRad(view.yaw);
-  const az = THREE.MathUtils.degToRad(RUBY.camera.az), el = THREE.MathUtils.degToRad(view.elevation);
+  updateTurntable(turntable, renderer.shadowMap, THREE.MathUtils.degToRad(view.yaw), frames === 0);
+  const az = THREE.MathUtils.degToRad(STUDIO.camera.az), el = THREE.MathUtils.degToRad(view.elevation);
   const distance = fit.distance * view.zoom;
   camera.position.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)).multiplyScalar(distance);
   camera.position.y += fit.centerY;
@@ -194,7 +229,9 @@ function draw() {
   camera.updateProjectionMatrix();
   camera.lookAt(0, fit.centerY, 0);
   // Fade the floor shadow as the camera drops below the floor.
-  if (contact) (contact.material as THREE.MeshBasicMaterial).opacity = smoothstep(-14, 4, view.elevation);
+  const floorOpacity = smoothstep(-14, 4, view.elevation);
+  if (contact) (contact.material as THREE.MeshBasicMaterial).opacity = floorOpacity;
+  emitter.draw(turntable, camera, floorOpacity);
   renderer.render(scene, camera);
   frames++;
 }
@@ -232,8 +269,8 @@ function face(yaw: number) {
 function command(action: unknown): boolean {
   if (typeof action !== 'string' || !(ACTIONS as readonly string[]).includes(action) || disposed) return false;
   switch (action as Action) {
-    case 'front': face(RUBY.camera.az); break;
-    case 'back': face(RUBY.camera.az + 180); break;
+    case 'front': face(STUDIO.camera.az); break;
+    case 'back': face(STUDIO.camera.az + 180); break;
     case 'reset':
       motion.yaw = motion.elevation = 0;
       Object.assign(target, { yaw: shortest(view.yaw, HERO.yaw), elevation: HERO.elevation, zoom: HERO.zoom });
@@ -242,7 +279,7 @@ function command(action: unknown): boolean {
       break;
     case 'spin': setSpin(!spinPreference); break;
     // Lifecycle only: the user's spin preference is kept and restored.
-    case 'pause': lifecyclePaused = true; stopLoop(); break;
+    case 'pause': lifecyclePaused = true; cancelGestures(); stopLoop(); break;
     case 'resume': lifecyclePaused = false; resumeAt = 0; requestRender(); break;
     case 'dispose': dispose(); break;
   }
@@ -273,9 +310,19 @@ function getState() {
 
 // Pointer gestures: one finger orbits (yaw + elevation), two fingers pinch to
 // zoom, the wheel zooms. There is no pan, so the product stays centred.
-const pointers = new Map<number, { x: number; y: number }>();
+const pointers = new Map<number, { x: number; y: number; originX: number; originY: number }>();
+const taps = new DoubleTapGesture();
 let pinch = 0;
 let lastMove = 0;
+let moved = false;
+
+function cancelGestures() {
+  const held = pointers.size > 0 || dragging;
+  pointers.clear(); taps.cancel();
+  dragging = false; pinch = 0; moved = false;
+  motion.yaw = motion.elevation = 0;
+  if (held && INLINE) post({ type: 'gesture', active: false });
+}
 
 function interaction() {
   const now = performance.now();
@@ -287,10 +334,15 @@ function spread() {
   return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
 }
 function onPointerDown(event: PointerEvent) {
-  if (disposed || failed) return;
+  if (!running() || (event.pointerType === 'mouse' && event.button !== 0)) return;
   try { canvas.setPointerCapture(event.pointerId); } catch { /* Synthetic or already released pointer. */ }
-  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  if (pointers.size === 1) interaction();
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, originX: event.clientX, originY: event.clientY });
+  taps.down(event.pointerId, event.clientX, event.clientY, performance.now());
+  if (pointers.size > 1) taps.cancel();
+  if (pointers.size === 1) {
+    moved = false; interaction();
+    if (INLINE) post({ type: 'gesture', active: true });
+  } else moved = true;
   dragging = true;
   motion.yaw = motion.elevation = 0;
   pinch = pointers.size >= 2 ? spread() : 0;
@@ -299,9 +351,11 @@ function onPointerDown(event: PointerEvent) {
 }
 function onPointerMove(event: PointerEvent) {
   const previous = pointers.get(event.pointerId);
-  if (!previous || disposed) return;
-  const point = { x: event.clientX, y: event.clientY };
+  if (!previous || !running()) return;
+  const point = { x: event.clientX, y: event.clientY, originX: previous.originX, originY: previous.originY };
   pointers.set(event.pointerId, point);
+  taps.move(event.pointerId, point.x, point.y);
+  if (Math.hypot(point.x - point.originX, point.y - point.originY) > 3) moved = true;
   const now = performance.now();
   if (pointers.size >= 2) {
     const next = spread();
@@ -320,18 +374,26 @@ function onPointerMove(event: PointerEvent) {
   lastMove = now;
   requestRender();
 }
-function onPointerUp(event: PointerEvent) {
-  if (!pointers.delete(event.pointerId)) return;
+function finishPointer(event: PointerEvent, cancelled: boolean) {
+  if (!pointers.has(event.pointerId)) return;
+  const now = performance.now();
+  if (cancelled) taps.cancel();
+  const expand = !cancelled && taps.up(event.pointerId, event.clientX, event.clientY, now);
+  pointers.delete(event.pointerId);
   pinch = pointers.size >= 2 ? spread() : 0;
   if (pointers.size) return;
   dragging = false;
-  const stale = performance.now() - lastMove > 90;
-  if (stale || reducedMotion) motion.yaw = motion.elevation = 0;
+  if (INLINE) post({ type: 'gesture', active: false });
+  const stale = now - lastMove > 90;
+  if (cancelled || !moved || stale || reducedMotion) motion.yaw = motion.elevation = 0;
   motion.yaw = clamp(motion.yaw, -720, 720);
   motion.elevation = clamp(motion.elevation, -240, 240);
-  resumeAt = performance.now() + RESUME_AFTER_MS;
+  resumeAt = now + (moved && !cancelled ? RESUME_AFTER_MS : 0);
   requestRender();
+  if (expand && INLINE && running()) post({ type: 'expand' });
 }
+function onPointerUp(event: PointerEvent) { finishPointer(event, false); }
+function onPointerCancel(event: PointerEvent) { finishPointer(event, true); }
 function onWheel(event: WheelEvent) {
   if (disposed || failed) return;
   event.preventDefault();
@@ -348,7 +410,7 @@ function onMessage(event: MessageEvent) {
 }
 function onVisibility() {
   hidden = document.visibilityState === 'hidden';
-  if (hidden) stopLoop(); else { resumeAt = 0; requestRender(); }
+  if (hidden) { cancelGestures(); stopLoop(); } else { resumeAt = 0; requestRender(); }
 }
 function onReducedMotion() {
   const next = prefersReduced();
@@ -357,8 +419,19 @@ function onReducedMotion() {
   if (next) { motion.yaw = motion.elevation = 0; setSpin(false); }
   requestRender();
 }
-function onContextLost(event: Event) { event.preventDefault(); contextLost = true; stopLoop(); }
-function onContextRestored() { contextLost = false; resize(); requestRender(); }
+function onContextLost(event: Event) {
+  event.preventDefault(); contextLost = true;
+  // Native replaces a lost renderer with the still artwork and an explicit
+  // retry. Waiting indefinitely for the driver to restore leaves a blank model.
+  fail('The 3D graphics context was lost.');
+}
+function onContextRestored() {
+  if (failed || disposed) return;
+  contextLost = false;
+  if (renderer) renderer.shadowMap.needsUpdate = true;
+  resize();
+  requestRender();
+}
 function onResize() { resize(); requestRender(); }
 // Uncaught errors only count while loading; frames report their own failures.
 function onError(event: ErrorEvent | PromiseRejectionEvent) {
@@ -369,8 +442,8 @@ const listeners: [EventTarget, string, EventListener, AddEventListenerOptions?][
   [canvas, 'pointerdown', onPointerDown as EventListener],
   [canvas, 'pointermove', onPointerMove as EventListener],
   [canvas, 'pointerup', onPointerUp as EventListener],
-  [canvas, 'pointercancel', onPointerUp as EventListener],
-  [canvas, 'lostpointercapture', onPointerUp as EventListener],
+  [canvas, 'pointercancel', onPointerCancel as EventListener],
+  [canvas, 'lostpointercapture', onPointerCancel as EventListener],
   [canvas, 'wheel', onWheel as EventListener, { passive: false }],
   [canvas, 'webglcontextlost', onContextLost],
   [canvas, 'webglcontextrestored', onContextRestored],
@@ -390,16 +463,16 @@ reducedQuery?.addEventListener?.('change', onReducedMotion);
 function dispose() {
   if (disposed) return;
   disposed = true;
+  cancelGestures();
   stopLoop();
   for (const [node, type, listener, options] of listeners) node.removeEventListener(type, listener, options);
   reducedQuery?.removeEventListener?.('change', onReducedMotion);
-  pointers.clear();
   try {
     rig?.dispose();
     const textures = new Set<THREE.Texture>();
     turntable?.traverse(object => {
-      if (!(object instanceof THREE.Mesh)) return;
-      object.geometry.dispose();
+      if (!(object instanceof THREE.Mesh || object instanceof THREE.Sprite)) return;
+      if (object instanceof THREE.Mesh) object.geometry.dispose();
       for (const material of ([] as THREE.Material[]).concat(object.material)) {
         for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
         material.dispose();
@@ -456,8 +529,8 @@ function batch(source: THREE.Object3D) {
   return merged;
 }
 
-// The ruby rig's area lights need large LTC lookup tables, so the showcase keeps
-// its reflection panels, shadowed rims and contact shadow, and stands in close
+// The studio rig's area lights need large LTC lookup tables, so the showcase
+// keeps its reflection panels, shadowed edges and contact shadow, and uses
 // point lights with the same colour, position and approximate power.
 function pointLights(group: THREE.Group, o: RubyOptions) {
   const aim = new THREE.Vector3(...o.camera.target);
@@ -505,15 +578,16 @@ async function start() {
   turntable.add(stage);
   scene.add(turntable);
 
-  const options: RubyOptions = { ...RUBY, lamps: RUBY.lamps.map(lamp => lamp.shadow ? lamp : { ...lamp, intensity: 0 }) };
+  const options: RubyOptions = { ...STUDIO, lamps: STUDIO.lamps.map(lamp => lamp.shadow ? lamp : { ...lamp, intensity: 0 }) };
   rig = createRubyRig(scene, renderer, stage, options);
   post({ type: 'progress', phase: 'rig' });
   camera = rig.camera;
-  pointLights(scene.getObjectByName('Ruby render rig') as THREE.Group, RUBY);
+  pointLights(scene.getObjectByName('Ruby render rig') as THREE.Group, STUDIO);
   scene.traverse(object => { if (object instanceof THREE.DirectionalLight) object.shadow.mapSize.set(1024, 1024); });
   // The contact shadow belongs to the product, so it turns with the turntable.
   contact = scene.getObjectByName('Contact shadow') as THREE.Mesh | undefined;
   if (contact) turntable.attach(contact);
+  emitter.attach(stage, turntable, FLOOR_Y);
 
   // Bounding sphere centred on the turntable axis, from the actual vertices.
   scene.updateMatrixWorld(true);
@@ -522,6 +596,8 @@ async function start() {
   let radius = 0;
   const point = new THREE.Vector3();
   stage.traverse(object => {
+    // Local transforms are baked. World transforms still follow the turntable.
+    object.matrixAutoUpdate = false;
     if (!(object instanceof THREE.Mesh)) return;
     const position = object.geometry.getAttribute('position');
     for (let i = 0; i < position.count; i++) {
@@ -543,6 +619,6 @@ async function start() {
   requestRender();
 }
 
-(window as any).G60Showcase = { command, getState, loadMs: 0 };
+(window as any).G60Showcase = { command, light, getState, loadMs: 0 };
 if (!canvas) fail(new Error('Canvas missing'));
 else start().catch(fail);

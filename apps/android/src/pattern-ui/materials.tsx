@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
-import { colors as c, type as t } from './palette';
+import { colors as c } from './palette';
+import { radius, typography } from '../ui/theme';
 
 /** `#RRGGBB` to `rgba()`. Gradients fade to the same hue at zero alpha, never to black. */
 export function rgba(hex: string, alpha: number): string {
@@ -26,38 +27,33 @@ export function glow(hex: string, alpha: number, at = '50% 50%', reach = 'closes
  * Two-layer soft drop shadow: a tight contact shadow plus a wide ambient one.
  * No negative spread, so the tail stays gradual; parents leave a gutter of about
  * `offset + blur` below and `blur - offset` above before anything clips it.
+ * Warm ambient shadows keep the pale cards from looking cut out.
  */
-export function softShadow(rgb = '10, 0, 0', tight = 0.3, wide = 0.2, blur = 40, offset = 14): string {
-  return `0 ${Math.round(offset * 0.4)}px 10px rgba(${rgb}, ${tight}), 0 ${offset}px ${blur}px rgba(${rgb}, ${wide})`;
+export function softShadow(rgb = '143, 105, 80', tight = 0.04, wide = 0.04, blur = 30, offset = 8): string {
+  return `0 ${Math.round(offset * 0.4)}px 12px rgba(${rgb}, ${tight}), 0 ${offset}px ${blur}px rgba(${rgb}, ${wide})`;
 }
 
 export type JellyTone = 'ruby' | 'magenta' | 'copper' | 'night';
 
-const faces: Record<JellyTone, { deep: string; mid: string; edge: string; rim: string }> = {
-  ruby: { deep: '#170405', mid: '#7D0E12', edge: '#EC6878', rim: '255, 190, 198' },
-  magenta: { deep: '#1E030E', mid: '#8C104A', edge: '#F078AA', rim: '255, 196, 222' },
-  copper: { deep: '#1C0400', mid: '#96280C', edge: '#E6826A', rim: '255, 206, 188' },
-  night: { deep: '#120303', mid: '#3A0707', edge: '#962A30', rim: '255, 170, 176' },
+const faces: Record<JellyTone, { light: string; bloom: string }> = {
+  ruby: { light: '#F9E0D0', bloom: '#EEB28E' },
+  magenta: { light: '#F5DFE9', bloom: '#EDBCD7' },
+  copper: { light: '#FBE6C9', bloom: '#F0C195' },
+  night: { light: '#F3EEFA', bloom: '#D9C9ED' },
 };
 
-/** Jelly glass: near-black centre falling outward to a lit, frosted rim. */
+/** Softly coloured cards with one diffuse bloom and a quiet edge. */
 export function jelly(tone: JellyTone = 'ruby', strength = 1): ViewStyle {
   const face = faces[tone];
   return {
-    backgroundColor: face.deep,
-    backgroundImage: `radial-gradient(ellipse 74% 70% at 50% 44%, ${face.deep} 0%, ${face.deep} 26%, ${face.mid} 70%, ${face.edge} 100%)`,
-    boxShadow: [rimShadow(strength, face.rim), softShadow('10, 0, 0', 0.34, 0.26, 44, 16)].join(', '),
+    backgroundColor: face.light,
+    backgroundImage: `radial-gradient(ellipse 90% 85% at 58% 48%, ${face.bloom} 0%, ${face.light} 100%)`,
+    boxShadow: `inset 0 1px 0 rgba(255,255,255,${0.45 * strength}), 0 8px 26px rgba(143,105,80,0.045)`,
   };
 }
 
-/** Thick pale inner rim, brightest along the lower edge, with a fine highlight on top. */
-export function rimShadow(strength = 1, rim = '255, 190, 198'): string {
-  return [
-    `inset 0 1.5px 0 rgba(255, 238, 240, ${0.8 * strength})`,
-    `inset 0 -16px 20px -11px rgba(${rim}, ${0.85 * strength})`,
-    `inset 0 0 24px 1px rgba(${rim}, ${0.45 * strength})`,
-    `inset 0 0 0 1px rgba(255, 222, 226, ${0.2 * strength})`,
-  ].join(', ');
+export function rimShadow(strength = 1, _rim?: string): string {
+  return `inset 0 1px 0 rgba(255,255,255,${0.42 * strength})`;
 }
 
 /** Luminous edge painted above full-bleed content such as scene art. */
@@ -65,25 +61,20 @@ export function Rim({ radius, strength = 1, rim }: { radius: number; strength?: 
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius, boxShadow: rimShadow(strength, rim) }]} />;
 }
 
+// One translucent surface; no bright rim or stacked specular effects.
 export const glass: ViewStyle = {
-  backgroundColor: 'rgba(42, 8, 8, 0.52)',
-  backgroundImage: 'radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 228, 228, 0.2) 0%, rgba(255, 228, 228, 0) 100%)',
-  boxShadow: 'inset 0 1px 0 rgba(255, 232, 232, 0.45), inset 0 0 0 1px rgba(255, 200, 200, 0.14), '
-    + `inset 0 -8px 14px -7px rgba(255, 170, 170, 0.3), ${softShadow('10, 0, 0', 0.28, 0.18, 36, 10)}`,
+  backgroundColor: 'rgba(255,253,249,0.66)',
+  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.7), 0 5px 18px rgba(143,105,80,0.045)',
 };
 
+// Kept under its original export name so action ownership and call sites stay unchanged.
 export const obsidian: ViewStyle = {
-  backgroundColor: '#050404',
-  backgroundImage: [
-    'radial-gradient(ellipse 30% 95% at 15% 20%, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 100%)',
-    'radial-gradient(ellipse 22% 80% at 89% 58%, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0) 100%)',
-    'linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0) 52%, rgba(255, 255, 255, 0.05) 100%)',
-  ].join(', '),
-  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1.5px 0 rgba(255, 255, 255, 0.1), '
-    + softShadow('6, 0, 0', 0.36, 0.26, 40, 14),
+  backgroundColor: '#F2C3A5',
+  backgroundImage: 'linear-gradient(160deg, #F6CFB5 0%, #EDB48F 100%)',
+  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.5), 0 6px 20px rgba(176,114,74,0.08)',
 };
 
-/** Glossy black capsule for primary actions; red stays reserved for light. */
+/** A warm, simple capsule for primary actions. */
 export function ObsidianButton({ label, glyph, disabled = false, hint, accessibilityLabel, onPress }: {
   label: string; glyph?: ReactNode; disabled?: boolean; hint?: string; accessibilityLabel?: string; onPress: () => void;
 }) {
@@ -109,7 +100,7 @@ export function GlassCircle({ label, hint, selected, size = 44, onPress, childre
 
 export function GlassChip({ label, dot, children }: { label?: string; dot?: string; children?: ReactNode }) {
   return <View style={[s.chip, glass]}>
-    {dot && <View style={[s.dot, { backgroundColor: dot, boxShadow: `0 0 8px ${rgba(dot, 0.9)}` }]} />}
+    {dot && <View style={[s.dot, { backgroundColor: dot, boxShadow: `0 0 7px ${rgba(dot, 0.5)}` }]} />}
     {children}
     {label && <Text numberOfLines={1} style={s.chipLabel}>{label}</Text>}
   </View>;
@@ -130,14 +121,13 @@ export function InfoGlyph({ color = c.white }: { color?: string }) {
   </View>;
 }
 
-/** A black recessed well with concentric neon rings around its contents. */
+/** A quiet translucent well for setup and scene illustrations. */
 export function NeonWell({ size, lit, children, halo }: { size: number; lit: boolean; children: ReactNode; halo?: ReactNode }) {
   const level = lit ? 1 : 0.42;
   return <View style={[s.well, { width: size, height: size, borderRadius: size / 2 }]}>
-    {[0.92, 0.8, 0.7].map((scale, index) => <View key={scale} pointerEvents="none" style={{
+    {[0.92].map(scale => <View key={scale} pointerEvents="none" style={{
       position: 'absolute', width: size * scale, height: size * scale, borderRadius: size * scale / 2,
-      borderWidth: index === 0 ? 2 : 1.25, borderColor: rgba('#FF3B3B', level * (1 - index * 0.18)),
-      boxShadow: `0 0 ${lit ? 9 : 4}px ${rgba('#FF2020', level * 0.85)}, inset 0 0 6px ${rgba('#FF2020', level * 0.6)}`,
+      borderWidth: 1, borderColor: rgba('#CE976E', level * 0.2),
     }} />)}
     {halo}
     {children}
@@ -145,9 +135,8 @@ export function NeonWell({ size, lit, children, halo }: { size: number; lit: boo
 }
 
 export const whiteDisc: ViewStyle = {
-  backgroundColor: '#F2EFEF',
-  backgroundImage: 'radial-gradient(circle at 38% 30%, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 1) 28%, rgba(222, 214, 214, 1) 74%, rgba(176, 164, 164, 1) 100%)',
-  boxShadow: '0 0 0 2px rgba(18, 2, 2, 0.95), 0 0 16px 2px rgba(255, 52, 52, 0.6), inset 0 -3px 6px rgba(0, 0, 0, 0.2)',
+  backgroundColor: 'rgba(255,253,249,0.85)',
+  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.9), 0 5px 20px rgba(143,105,80,0.06)',
 };
 
 // Linework glyphs, independent of icon fonts.
@@ -190,16 +179,14 @@ export function PlusGlyph({ open = false, color = c.white }: { open?: boolean; c
 
 const s = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
-  obsidian: { minHeight: 56, borderRadius: 28, paddingHorizontal: 24, paddingVertical: 14, flexDirection: 'row',
+  obsidian: { minHeight: radius.action * 2, borderRadius: radius.action, paddingHorizontal: 24, paddingVertical: 12, flexDirection: 'row',
     alignItems: 'center', justifyContent: 'center', gap: 12 },
-  obsidianLabel: { color: c.white, fontFamily: t.regular, fontSize: 16, lineHeight: 22, textAlign: 'center', flexShrink: 1 },
+  obsidianLabel: { ...typography.action, color: c.white, textAlign: 'center', flexShrink: 1 },
   chip: { minHeight: 30, borderRadius: 15, paddingHorizontal: 12, paddingVertical: 5, flexDirection: 'row', alignItems: 'center',
     gap: 7, alignSelf: 'flex-start', maxWidth: '100%' },
-  chipLabel: { color: c.white, fontFamily: t.medium, fontSize: 13, lineHeight: 18, flexShrink: 1 },
+  chipLabel: { ...typography.caption, color: c.white, flexShrink: 1 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  well: { backgroundColor: '#050101', alignItems: 'center', justifyContent: 'center',
-    backgroundImage: 'radial-gradient(circle closest-side, rgba(120, 10, 10, 0) 60%, rgba(120, 10, 10, 0.6) 100%)',
-    boxShadow: `inset 0 5px 12px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 190, 190, 0.28), ${softShadow('6, 0, 0', 0.4, 0.26, 40, 12)}` },
+  well: { backgroundColor: 'rgba(255,250,244,0.35)', alignItems: 'center', justifyContent: 'center' },
   skip: { flexDirection: 'row', alignItems: 'center', gap: 1 },
   restart: { width: 24, height: 24 },
   restartRing: { position: 'absolute', left: 1, top: 1, width: 22, height: 22, borderRadius: 11, borderWidth: 3,

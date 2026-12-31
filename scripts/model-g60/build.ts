@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-const output = resolve(import.meta.dir, '../../artifacts/redesign-20261025/model');
+const output = resolve(import.meta.dir, '../../artifacts/g60');
 await mkdir(output, { recursive: true });
 const result = await Bun.build({
   entrypoints: [resolve(import.meta.dir, 'studio.ts')],

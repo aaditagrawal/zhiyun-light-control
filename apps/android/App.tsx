@@ -1,94 +1,167 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import {
-  ActivityIndicator, BackHandler, Linking, Platform, Pressable, ScrollView,
-  StyleSheet, Text, useWindowDimensions, View,
+  AppState, BackHandler, Linking, Platform, Pressable, ScrollView,
+  StyleSheet, Text, View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
 import { useLight } from './src/useLight';
 import { PatternPanel } from './src/PatternPanel';
 import { Button } from './src/ui/Button';
 import { G60Artwork } from './src/ui/G60Artwork';
 import { ShowcaseBoundary } from './src/showcase/ShowcaseBoundary';
 import { IndicativeSlider } from './src/ui/IndicativeSlider';
-import { canvas, color, font } from './src/ui/theme';
-import { GlassChip, GlassCircle, ObsidianButton, StopGlyph, glass, jelly } from './src/pattern-ui/materials';
+import type { ActionFeedbackState } from './src/ui/ActionFeedback';
+import { RecoveryCard } from './src/ui/RecoveryCard';
+import { CircleAction } from './src/ui/CircleAction';
+import type { RecoveryIssue } from './src/connectionFeedback';
+import { canvas, color, font, temperatureSurface } from './src/ui/theme';
 import { deviceLabel, SetupFlow, TextAction } from './src/setup/SetupFlow';
 import type { SetupRoute } from './src/setup/SetupFlow';
 
-type Destination = 'light' | 'scenes' | 'device';
 const G60Showcase = lazy(() => import('./src/showcase/G60Showcase'));
 
+// Exact family aliases: Keep each alias tied to the original static face.
 const fonts = {
-  [font.regular]: require('./assets/fonts/Poppins-Regular.ttf'),
-  [font.medium]: require('./assets/fonts/Poppins-Medium.ttf'),
-  [font.semibold]: require('./assets/fonts/Poppins-SemiBold.ttf'),
-  [font.display]: require('./assets/fonts/PlayfairDisplay.ttf'),
+  'GeneralSans-Regular': require('./assets/fonts/GeneralSans-Regular.ttf'),
+  'GeneralSans-Medium': require('./assets/fonts/GeneralSans-Medium.ttf'),
+  'GeneralSans-Light': require('./assets/fonts/GeneralSans-Light.ttf'),
 };
 
-const titles: Record<Destination, string> = { light: 'Light', scenes: 'Scenes', device: 'Device' };
+/** Canvas base `color.background` (#F8F5F0); the header scrim fades to it, so header and system bars stay one surface. */
+const base = '248, 245, 240';
 
-/** Glossy red orb: lit when the G60 reads back on, dark glass when it reads back off. */
+/** Simple round switch: a warm filled disc when the G60 reads back on, a pale disc when it reads back off. */
 function PowerOrb({ on, disabled, onPress }: { on: boolean | null; disabled: boolean; onPress: () => void }) {
   return <Pressable accessibilityRole="switch" accessibilityLabel="Light output"
     accessibilityHint="Off sets brightness to zero. On restores the previous brightness."
     accessibilityState={{ checked: on === true, disabled }} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => [s.orbTarget, disabled && s.disabled, pressed && s.pressed]}>
+    style={({ pressed }) => [s.orbTarget, pressed && s.pressed]}>
     <View style={[s.orb, on ? s.orbOn : s.orbOff]}>
-      <View style={s.powerRing}><View style={[s.powerGap, on ? s.powerGapOn : s.powerGapOff]} /></View>
+      <View style={s.powerRing} />
       <View style={s.powerStem} />
     </View>
   </Pressable>;
 }
 
-function NavGlyph({ tab, active }: { tab: Destination; active: boolean }) {
-  const tone = active ? color.text : color.muted;
-  if (tab === 'light') return <View style={[s.glyphSun, { borderColor: tone }]}><View style={[s.glyphCore, { backgroundColor: tone }]} /></View>;
-  if (tab === 'scenes') return <View style={s.glyphGrid}>{[0, 1, 2, 3].map(i => <View key={i} style={[s.glyphTile, { borderColor: tone }, i === 0 && { backgroundColor: tone }]} />)}</View>;
-  return <View style={[s.glyphDevice, { borderColor: tone }]}><View style={[s.glyphLens, { backgroundColor: tone }]} /></View>;
-}
-
 function LightScreen() {
   const light = useLight();
-  const actual = light.state;
-  const connected = actual?.connected === true && !light.connecting;
+  const current = light.state;
+  const connected = current?.connected === true && !light.connecting;
+  // Retain the last reading for this owner as display only. Teardown must still
+  // clear the live session; it must not collapse the instruments under a touch.
+  const lastReading = useRef<{ owner: string | null; state: NonNullable<typeof current> } | null>(null);
+  const owner = light.selected?.id ?? light.remembered?.id ?? null;
+  if (lastReading.current?.owner !== owner) lastReading.current = null;
+  if (current?.brightness != null && current.cct != null) lastReading.current = { owner, state: current };
+  const actual = current?.brightness != null && current.cct != null ? current : lastReading.current?.state ?? current;
   const ready = connected && light.verified && !light.working;
-  const hasValues = connected && actual.brightness !== null && actual.cct !== null;
+  const hasValues = actual?.brightness != null && actual.cct != null;
+  const preview = connected && light.verified && hasValues
+    ? { brightness: actual.brightness!, cct: actual.cct! } : undefined;
   const [route, setRoute] = useState<SetupRoute>('welcome');
   const [helpReturn, setHelpReturn] = useState<SetupRoute>('welcome');
-  const [destination, setDestination] = useState<Destination>('light');
   const [mainOpened, setMainOpened] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [action, setAction] = useState<{ key: 'reconnect' | 'read' | 'disconnect' | 'forget' | 'settings'; state: ActionFeedbackState; settled: boolean; accepted?: boolean } | null>(null);
+  const actionGeneration = useRef(0);
+  const actionPending = useRef(false);
+  const [retainedIssue, setRetainedIssue] = useState<{ owner: string | null; kind: RecoveryIssue; details: string } | null>(null);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [modelTouching, setModelTouching] = useState(false);
-  const [modelOnscreen, setModelOnscreen] = useState(true);
-  const lightHeroEnd = useRef(248);
+  const [controlTouching, setControlTouching] = useState(false);
+  // The model sits in Device, below the controls, so it starts offscreen and paused.
+  const [modelOnscreen, setModelOnscreen] = useState(false);
+  const [modelLoaded, setModelLoaded] = useState(false);
+  const deviceLocated = useRef(false);
+  const modelBounds = useRef({ y: 0, height: 0 });
+  const deviceSectionY = useRef(0);
+  const viewport = useRef({ y: 0, height: 0 });
+  const checkModel = () => {
+    const top = deviceSectionY.current + modelBounds.current.y, { y, height } = viewport.current;
+    const visible = deviceLocated.current && modelBounds.current.height > 0 && y < top + modelBounds.current.height && y + height > top;
+    setModelOnscreen(visible);
+    if (visible) setModelLoaded(true);
+  };
   const [headerHeight, setHeaderHeight] = useState(64);
-  const [navHeight, setNavHeight] = useState(68);
-  const { width, fontScale } = useWindowDimensions();
-  const compactNav = width < 360 || fontScale > 1.3;
   const wasConnected = useRef(false);
   const mainScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const readTime = actual?.updatedAt ? new Date(actual.updatedAt).toLocaleTimeString([], {
     hour: '2-digit', minute: '2-digit', second: '2-digit',
   }) : null;
+  const live = route === 'main' && !showcaseOpen;
 
-  const perform = (operation: () => Promise<unknown>) => {
+  const perform = (operation: () => Promise<unknown>): Promise<boolean> => {
     setActionError(null);
-    void operation().catch(error => {
+    return operation().then(result => result !== false, error => {
       setActionError(error instanceof Error ? error.message : 'That did not finish. Please try again.');
+      return false;
     });
   };
+
+  const runAction = (key: NonNullable<typeof action>['key'], operation: () => Promise<unknown>) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    const generation = ++actionGeneration.current;
+    setAction({ key, state: 'pending', settled: false });
+    void perform(operation).then(accepted => {
+      if (actionGeneration.current === generation) setAction(current => current && { ...current, settled: true, accepted });
+    });
+  };
+
+  useEffect(() => {
+    if (!action || action.state !== 'pending' || !action.settled || light.working || light.restoring) return;
+    // Runtime methods may handle a failure and still resolve. Only observed
+    // readback or the actual removed/disconnected identity can earn success.
+    const succeeded = action.accepted !== false && (action.key === 'forget' ? !light.remembered
+      : action.key === 'disconnect' ? !connected && !light.feedback.issue
+        : action.key !== 'settings' && connected && light.verified && !light.feedback.issue);
+    actionPending.current = false;
+    setAction(current => current && { ...current, state: succeeded ? 'success' : action.accepted === false || (action.key !== 'settings' && light.feedback.issue) || actionError ? 'error' : 'idle' });
+  }, [action, connected, light.verified, light.working, light.restoring, light.feedback.issue, light.remembered, actionError]);
+
+  useEffect(() => {
+    if (action?.state !== 'success') return;
+    const timer = setTimeout(() => setAction(null), 1400);
+    return () => clearTimeout(timer);
+  }, [action?.state]);
+
+  useEffect(() => {
+    if (!connected || !light.verified) return;
+    // A new verified connection/read resolves earlier Settings-launch failures
+    // too. Keep them visible until that observation, rather than retaining a
+    // stale failure after returning from Android settings.
+    setActionError(null);
+    setAction(current => current?.state === 'error' ? null : current);
+  }, [connected, light.verified, current?.updatedAt]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', next => {
+      if (next !== 'background') return;
+      ++actionGeneration.current;
+      actionPending.current = false;
+      setAction(null);
+    });
+    return () => { ++actionGeneration.current; subscription.remove(); };
+  }, []);
+
+  useEffect(() => {
+    if (light.feedback.issue && !light.working && !light.restoring) {
+      setRetainedIssue({ owner, kind: light.feedback.issue, details: light.message });
+    } else if (connected && light.verified && !light.working) setRetainedIssue(null);
+    else if (!light.remembered && !connected && !light.feedback.issue) setRetainedIssue(null);
+  }, [owner, light.feedback.issue, light.message, light.working, light.restoring, connected, light.verified, light.remembered]);
+
 
   const navigate = (next: SetupRoute) => {
     setActionError(null);
     if (next === 'help') setHelpReturn(route);
     // Leaving discovery cancels real work, including a pending permission request.
     perform(async () => {
-      if (route === 'discovery' && next !== 'discovery' && next !== 'ready' && next !== 'main') {
+      if (route === 'discovery' && next !== 'discovery' && next !== 'ready') {
         if (light.connecting) await light.disconnect();
         else if (light.scanning || light.working) await light.stopScan();
       }
@@ -99,41 +172,45 @@ function LightScreen() {
   const goBack = () => {
     if (route === 'help') { navigate(connected ? 'main' : helpReturn); return; }
     if (route === 'ready') { navigate('main'); return; }
-    if (route === 'discovery') { navigate('access'); return; }
+    if (route === 'discovery') { navigate(light.remembered ? 'main' : 'access'); return; }
     if (route === 'access') { navigate('prepare'); return; }
     if (route === 'prepare') { navigate('welcome'); return; }
-    if (route === 'main') { setHelpOpen(false); setDestination('light'); }
   };
 
   useEffect(() => {
     if (connected && !wasConnected.current) {
-      setRoute(light.verified ? 'ready' : 'main'); setDestination('light');
+      if (light.connectionOrigin === 'automatic') setRoute(current => current === 'help' ? current : 'main');
+      else {
+        setRoute(light.verified ? 'ready' : 'main');
+        mainScroll.current?.scrollTo({ y: 0, animated: false });
+      }
     } else if (!connected && wasConnected.current) {
-      setRoute('discovery');
+      // Forget temporarily removes local identity before cleanup/storage can
+      // report failure. Its explicit result owns navigation, not this drop.
+      if (action?.key !== 'forget') setRoute(current => current === 'help' || current === 'discovery' ? current : light.remembered ? 'main' : 'discovery');
     }
     wasConnected.current = connected;
   }, [connected]);
 
   useEffect(() => {
+    if (light.startupReady && light.remembered && route === 'welcome') setRoute('main');
+  }, [light.startupReady, light.remembered, route]);
+
+  useEffect(() => {
     if (Platform.OS !== 'android') return;
     const handler = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (route === 'main' && helpOpen) { setHelpOpen(false); return true; }
-      if (route === 'welcome' || (route === 'main' && destination === 'light')) return false;
+      if (route === 'welcome' || route === 'main') return false;
       goBack(); return true;
     });
     return () => handler.remove();
   });
 
-  useEffect(() => {
-    mainScroll.current?.scrollTo({ y: 0, animated: false }); setHelpOpen(false);
-    setModelTouching(false); setModelOnscreen(true);
-  }, [destination]);
-  useEffect(() => { setModelTouching(false); }, [route, showcaseOpen]);
+  useEffect(() => { setModelTouching(false); setControlTouching(false); }, [route, showcaseOpen]);
   useEffect(() => { if (route === 'main') setMainOpened(true); }, [route]);
 
   const search = () => {
     setRoute('discovery');
-    perform(light.scan);
+    return perform(light.scan);
   };
   const openAppSettings = () => perform(async () => {
     try { await Linking.openSettings(); }
@@ -145,13 +222,44 @@ function LightScreen() {
       else await Linking.openSettings();
     } catch { throw new Error('Swipe down from the top of your phone and turn Bluetooth on in Android quick settings.'); }
   });
-  const actualLabel = light.working ? 'Checking actual output…' : light.verified ? 'Readback verified' : 'Last read · unverified';
-  const chipLabel = light.working ? 'Checking' : light.verified ? 'Verified' : 'Unverified';
-  const chipDot = light.working ? color.muted : light.verified ? '#FF4A4A' : color.error;
-  const issue = actionError ?? (light.error && !light.working ? light.message : null);
+  const retainedForOwner = retainedIssue?.owner === owner ? retainedIssue : null;
+  const issue = actionError ? { kind: retainedForOwner?.kind ?? (connected ? 'readback' : 'connection') as RecoveryIssue, details: actionError }
+    : light.feedback.issue && !light.working && !light.restoring ? { kind: light.feedback.issue, details: light.message } : retainedForOwner;
+  const reconnectFeedback = action?.key === 'reconnect' ? action.state : 'idle';
+  const forget = () => runAction('forget', async () => { const removed = await light.forgetDevice(); if (removed) setRoute('welcome'); return removed; });
+  const recover = () => {
+    if (issue?.kind === 'bluetooth-off') { runAction('settings', openBluetoothSettings); return; }
+    if (issue?.kind === 'permission') { runAction('settings', openAppSettings); return; }
+    if (issue?.kind === 'unsupported') { navigate('prepare'); return; }
+    if (issue?.kind === 'identity') { void search(); return; }
+    if (issue?.kind === 'forget') { forget(); return; }
+    if (issue?.kind === 'cleanup' && !light.remembered) {
+      runAction('disconnect', async () => { await light.disconnect(); setRoute('welcome'); }); return;
+    }
+    runAction(connected ? 'read' : 'reconnect', connected ? light.refresh : light.reconnect);
+  };
+  const recoveryLabel = issue?.kind === 'bluetooth-off' ? 'Open Bluetooth settings'
+    : issue?.kind === 'permission' ? 'Open app settings'
+      : issue?.kind === 'identity' ? 'Choose another light'
+        : issue?.kind === 'unsupported' ? 'Back to setup'
+          : issue?.kind === 'forget' ? 'Forget this light'
+            : issue?.kind === 'cleanup' && !light.remembered ? 'Finish disconnecting' : connected ? 'Read light again' : 'Reconnect';
+  const recoveryFeedback = action ? action.state : 'idle';
+  const settingsDidNotOpen = action?.key === 'settings' && action.state === 'error' && !!actionError;
+  const bluetoothOff = issue?.kind === 'bluetooth-off';
+  const recoveryInHeader = !!light.remembered && !connected && !!issue && ['connection', 'permission', 'identity', 'cleanup'].includes(issue.kind);
+  const headerHasSettings = recoveryInHeader && issue?.kind === 'permission';
+  const recoveryNotice = issue && <RecoveryCard kind={issue.kind} actionLabel={recoveryLabel} onAction={recover} showAction={!recoveryInHeader}
+    actionIcon={issue.kind === 'unsupported' ? 'back' : issue.kind === 'identity' ? 'change' : undefined}
+    title={settingsDidNotOpen ? 'Android settings didn’t open' : undefined}
+    body={settingsDidNotOpen ? issue.kind === 'permission' ? `Android Settings → Apps → Lighttime → Permissions → ${Number(Platform.Version) >= 31 ? 'Nearby devices.' : 'Location. Turn Android Location on.'}` : 'Open Android Settings and turn on Bluetooth, then return here.'
+      : issue.kind === 'permission' ? Number(Platform.Version) >= 31 ? 'Allow Nearby devices in Lighttime’s app permissions.' : 'Allow Location in app permissions and turn Android Location on.' : undefined}
+    feedback={recoveryFeedback} />;
+
+  if (!light.startupReady) return <SafeAreaView style={[s.safe, canvas]}><StatusBar style="dark" /></SafeAreaView>;
 
   return <SafeAreaView style={[s.safe, canvas]}>
-    <StatusBar style="light" />
+    <StatusBar style="dark" />
     {route !== 'main' && <SetupFlow key={route} route={route} light={light} actionError={actionError}
       onNavigate={navigate} onBack={goBack} onSearch={search}
       onCancel={() => perform(light.connecting ? light.disconnect : light.stopScan)}
@@ -159,146 +267,89 @@ function LightScreen() {
       onAppSettings={openAppSettings} onBluetoothSettings={openBluetoothSettings}
       modelActive={!showcaseOpen} onExploreModel={() => setShowcaseOpen(true)} />}
 
-    {/* Open the instruments on first use, then retain them across navigation. */}
+    {/* Open the workspace on first use, then retain it across setup and help routes. */}
     {(route === 'main' || mainOpened) && <View style={[s.main, route !== 'main' && s.hidden]} accessibilityElementsHidden={route !== 'main'}
       importantForAccessibility={route === 'main' ? 'auto' : 'no-hide-descendants'}>
       <View style={s.headerOverlay} onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}>
+      <View pointerEvents="none" style={s.headerBacking} />
       <View pointerEvents="none" style={s.headerFade} />
       <View style={s.topbar}>
-        <GlassCircle size={48} label={destination === 'device' ? 'Connection help' : 'Help'} selected={destination === 'device' ? undefined : helpOpen}
-          onPress={() => destination === 'device' ? navigate('help') : setHelpOpen(open => !open)}>
-          <Text accessible={false} allowFontScaling={false} style={s.circleGlyph}>?</Text>
-        </GlassCircle>
-        <Text accessibilityRole="header" numberOfLines={1} maxFontSizeMultiplier={1.4} style={s.title}>{titles[destination]}</Text>
-        {destination === 'device' ? <View accessible accessibilityLabel={connected ? 'Connected' : 'Offline'} style={[s.connectionIndicator, glass]}>
-          <View style={[s.linkDot, !connected && s.offlineDot]} />
-        </View> : <GlassCircle size={48} label={connected ? 'View connected device' : 'View device, offline'} onPress={() => setDestination('device')}>
-          <View style={[s.linkDot, !connected && s.offlineDot]} />
-        </GlassCircle>}
+        <Text accessibilityRole="header" numberOfLines={1} maxFontSizeMultiplier={1.4} style={s.title}>lighttime</Text>
+        {light.remembered && !bluetoothOff && (!connected || action?.key === 'reconnect') && <CircleAction
+          label={recoveryInHeader && issue?.kind !== 'connection' && issue?.kind !== 'cleanup' ? recoveryLabel : 'Reconnect to your light'}
+          icon={headerHasSettings ? 'settings' : recoveryInHeader && issue?.kind === 'identity' ? 'change' : 'reconnect'}
+          hint={headerHasSettings ? 'Open Android settings to reconnect your G60.' : recoveryInHeader && issue?.kind === 'identity' ? 'Choose the correct G60.' : 'Connect to your saved G60 without changing its output.'}
+          feedback={headerHasSettings && action?.key === 'settings' ? action.state : reconnectFeedback}
+          onPress={() => recoveryInHeader ? recover() : runAction('reconnect', light.reconnect)} />}
+        <PowerOrb on={actual?.power ?? null} disabled={!ready || actual?.power == null}
+          onPress={() => perform(() => light.update({ power: actual?.power !== true }))} />
       </View>
-      {connected && light.effect.running && <View style={[s.runningBar, glass]}>
-        <View style={s.runningPulse} />
-        <Pressable accessibilityRole="button" accessibilityLabel={`Scene running.${destination === 'light' ? ' A manual adjustment stops it.' : ''} View running scene.`}
-          onPress={() => setDestination('scenes')} style={s.runningCopy}>
-          <Text accessibilityLiveRegion="polite" numberOfLines={1} style={s.runningTitle}>Scene running</Text>
-          {destination === 'light' && <Text numberOfLines={1} style={s.runningNote}>Adjusting stops it</Text>}
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Stop running scene and restore light"
-          accessibilityHint="Stop the scene and restore the brightness and white balance captured at Start."
-          accessibilityState={{ disabled: light.working }} disabled={light.working}
-          android_ripple={{ color: 'rgba(255,255,255,0.12)' }} onPress={() => perform(light.stopEffect)}
-          style={({ pressed }) => [s.runningStop, light.working && s.disabled, pressed && s.pressed]}>
-          <StopGlyph size={11} /><Text style={s.runningStopLabel}>Stop & restore</Text>
-        </Pressable>
-      </View>}
+      {bluetoothOff && <View style={s.bluetoothNotice}>{recoveryNotice}</View>}
       </View>
       <ScrollView ref={mainScroll} style={s.scroller} removeClippedSubviews={false}
-        scrollEnabled={!modelTouching} scrollEventThrottle={64}
-        onScroll={event => setModelOnscreen(event.nativeEvent.contentOffset.y < (destination === 'light' ? lightHeroEnd.current : 256))}
-        contentContainerStyle={[s.page, { paddingTop: headerHeight + 24, paddingBottom: navHeight + 60 }]}
+        scrollEnabled={!modelTouching && !controlTouching} scrollEventThrottle={64}
+        onLayout={event => { viewport.current.height = event.nativeEvent.layout.height; checkModel(); }}
+        onScroll={event => { viewport.current.y = event.nativeEvent.contentOffset.y; checkModel(); }}
+        contentContainerStyle={[s.page, { paddingTop: headerHeight + 16 }]}
         keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        <View style={[s.destination, destination !== 'light' && s.hidden]} accessibilityElementsHidden={destination !== 'light'}
-          importantForAccessibility={destination === 'light' ? 'auto' : 'no-hide-descendants'}>
-          {helpOpen && destination === 'light' && <View style={[s.help, glass]}>
-            <Text style={s.helpText}>Values are read back from your G60. Off sets brightness to 0%; mains stays on.</Text>
-            <TextAction label="Connection help" onPress={() => navigate('help')} />
-          </View>}
-          {issue && <View style={[s.issue, glass]}>
-            <Text accessibilityLiveRegion="polite" style={s.error}>{issue}</Text>
-            {connected && !light.verified && <Button label="Read light again" secondary disabled={light.working} onPress={() => perform(light.refresh)} />}
-          </View>}
-          <View style={s.stage} onLayout={event => { lightHeroEnd.current = event.nativeEvent.layout.y + 248; }}>
-            <View accessible={false} pointerEvents="none" style={s.deckBack} />
-            <View accessible={false} pointerEvents="none" style={s.deckMid} />
-            <View style={s.product}><G60Artwork control interactive={route === 'main' && destination === 'light'}
-              active={!showcaseOpen && modelOnscreen} onInteractionChange={setModelTouching}
-              onExplore={() => setShowcaseOpen(true)} /></View>
-            <View style={[s.panel, jelly('ruby')]}>
-              <View style={s.panelCorners}>
-                <View accessible accessibilityLabel={`${actualLabel}${readTime ? ` at ${readTime}` : ''}`} style={s.chipWrap}>
-                  {light.working ? <View style={[s.workingChip, glass]}><ActivityIndicator size="small" color={color.text} /><Text style={s.workingLabel}>{chipLabel}</Text></View>
-                    : <GlassChip label={chipLabel} dot={chipDot} />}
-                </View>
-                <PowerOrb on={actual?.power ?? null} disabled={!ready || actual?.power == null}
-                  onPress={() => perform(() => light.update({ power: actual?.power !== true }))} />
-              </View>
-              {hasValues ? <IndicativeSlider kind="brightness" value={actual.brightness!} verified={light.verified}
-                working={light.working} disabled={!ready} onCommit={brightness => light.update({ brightness })} />
-                : <View style={s.waiting}><Text style={s.waitingTitle}>Waiting for your light</Text>
-                  <Button label="Read light" disabled={!connected || light.working} onPress={() => perform(light.refresh)} /></View>}
-            </View>
+        {/* Light: an unboxed brightness gauge on the canvas, then one wide, low white-balance card. */}
+        {(hasValues || !bluetoothOff) && <View style={s.section}>
+          <View style={s.gauge}>
+            {hasValues ? <IndicativeSlider kind="brightness" value={actual.brightness!} verified={light.verified}
+              recoveryVisible={!!issue}
+              active={live} onInteractionChange={setControlTouching} onReadAgain={light.refresh}
+              working={light.working} offline={!connected} disabled={!ready} onCommit={brightness => light.update({ brightness })} />
+              : <View style={s.waiting}><Text style={s.waitingTitle}>{light.remembered ? deviceLabel(light.remembered.name) : 'Your light'}</Text>
+                {!issue && !light.remembered && <Button label="Read light" pending={light.working} disabled={!connected || light.working}
+                  onPress={() => runAction('read', light.refresh)} />}
+                {!connected && !light.remembered && <TextAction label="Find a light" onPress={search} />}
+              </View>}
           </View>
-          {hasValues && <View style={[s.panel, s.cctPanel, jelly('night', 0.9)]}>
+          {hasValues && <View style={[s.panel, temperatureSurface(actual.cct!)]}>
             <IndicativeSlider kind="temperature" value={actual.cct!} verified={light.verified}
-              working={light.working} disabled={!ready} onCommit={cct => light.update({ cct })} />
+              recoveryVisible={!!issue}
+              active={live} onInteractionChange={setControlTouching} onReadAgain={light.refresh}
+              working={light.working} offline={!connected} disabled={!ready} onCommit={cct => light.update({ cct })} />
           </View>}
-        </View>
+        </View>}
 
-        <View style={[s.destination, destination !== 'scenes' && s.hidden]} accessibilityElementsHidden={destination !== 'scenes'}
-          importantForAccessibility={destination === 'scenes' ? 'auto' : 'no-hide-descendants'}>
-          {helpOpen && destination === 'scenes' && <View style={[s.help, glass]}>
-            <Text style={s.helpText}>A scene runs from this phone. Stop & restore returns the output captured at Start.</Text>
-          </View>}
-          <View accessible accessibilityLabel={`${actualLabel}. ${hasValues ? `${actual.brightness}% and ${actual.cct} K` : 'No actual values yet'}`} style={s.sceneReadback}>
-            <GlassChip label={hasValues ? `${actual.brightness}% · ${actual.cct} K` : '—'} dot={chipDot} />
-          </View>
-          {connected && !light.verified && !light.working && <View style={[s.issue, glass]}>
-            <Text accessibilityLiveRegion="polite" style={s.error}>{actionError ?? (light.error ? light.message : 'Read the light again to verify its current output.')}</Text>
-            <Button label="Read light again" secondary onPress={() => perform(light.refresh)} />
-          </View>}
-          <PatternPanel status={light.effect} ready={ready} working={light.working} connected={connected}
+        {!bluetoothOff && recoveryNotice}
+
+        <View style={s.section}>
+          <PatternPanel status={light.effect} ready={ready} working={light.working || light.restoring} connected={connected}
+            showConnectionHint={!light.remembered} recoveryVisible={!!issue}
             onStart={light.startEffect} onStop={light.stopEffect} />
         </View>
 
-        <View style={[s.destination, destination !== 'device' && s.hidden]} accessibilityElementsHidden={destination !== 'device'}
-          importantForAccessibility={destination === 'device' ? 'auto' : 'no-hide-descendants'}>
-          <View style={s.profile}>
-            <View style={[s.profileHalo, jelly('ruby', 0.8)]}><View style={s.profileProduct}><G60Artwork
-              interactive={route === 'main' && destination === 'device'} active={!showcaseOpen && modelOnscreen}
-              onInteractionChange={setModelTouching} onExplore={() => setShowcaseOpen(true)} /></View></View>
-            <Text style={s.deviceTitle}>{deviceLabel(light.selected?.name)}</Text>
-            <View style={s.centerChip}><GlassChip label={connected ? 'Connected' : 'Offline'} dot={connected ? '#FF4A4A' : color.muted} /></View>
+        <View style={s.section} onLayout={event => { deviceSectionY.current = event.nativeEvent.layout.y; deviceLocated.current = true; checkModel(); }}>
+          <View style={s.product} onLayout={event => { modelBounds.current = event.nativeEvent.layout; checkModel(); }}>
+            <G60Artwork preview={preview} interactive={route === 'main' && modelLoaded} active={live && modelOnscreen}
+              onInteractionChange={setModelTouching} onExplore={() => setShowcaseOpen(true)} />
           </View>
-          <View style={[s.stats, compactNav && s.statsStack, jelly('night', 0.85)]}>
-            {[['Brightness', actual?.brightness == null ? '—' : `${actual.brightness}%`],
-              ['White', actual?.cct == null ? '—' : `${actual.cct} K`],
-              ['Read', readTime ?? '—']].map(([label, value]) => <View key={label} accessible accessibilityLabel={`${label}: ${value}`} style={[s.stat, compactNav && s.statRow]}>
-              <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.5} style={s.statValue}>{value}</Text>
-              <Text style={s.statLabel}>{label}</Text>
-            </View>)}
+          <View style={s.deviceRow}>
+          <View accessible accessibilityLabel={`${deviceLabel(light.selected?.name ?? light.remembered?.name)}. ${connected ? 'Connected' : 'Offline'}${readTime ? `. Last read at ${readTime}` : ''}`} style={s.identity}>
+            <Text style={s.deviceTitle}>{deviceLabel(light.selected?.name ?? light.remembered?.name)}</Text>
+            <View style={s.state}>
+              <Svg width={20} height={24} viewBox="0 0 24 24" accessible={false}>
+                <Path d="M7 7l10 10-5 4V3l5 4L7 17" fill="none" stroke={connected ? color.success : color.muted}
+                  strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" />
+                {!connected && <Path d="M3 3l18 18" stroke={color.muted} strokeWidth={1.7} strokeLinecap="round" />}
+              </Svg>
+              <Text style={[s.stateLabel, connected && s.connectedLabel]}>{connected ? 'Bluetooth connected' : 'Bluetooth disconnected'}</Text>
+            </View>
           </View>
-          <View style={s.deviceActions}>
-            <Button label={light.working ? 'Reading…' : light.verified ? 'Read again' : 'Read light'} secondary disabled={light.working || !connected} onPress={() => perform(light.refresh)} />
-            {!light.verified && connected && !light.working && <Text style={s.small}>Read to verify and unlock controls.</Text>}
+          {connected && <CircleAction label="Refresh light" icon="refresh" feedback={action?.key === 'read' ? action.state : 'idle'}
+            disabled={light.working && action?.key !== 'read'} pending={light.working}
+            onPress={() => runAction('read', light.refresh)} />}
           </View>
-          {issue && <Text accessibilityLiveRegion="polite" style={s.error}>{issue}</Text>}
-          {(light.selected || actual?.device) && <View style={[s.details, glass]}>
-            {light.selected && <View style={s.detailRow}><Text style={s.detailLabel}>Bluetooth</Text>
-              <Text selectable numberOfLines={1} style={s.detailValue}>{light.selected.name}{light.selected.rssi === null ? '' : ` · ${light.selected.rssi} dBm`}</Text></View>}
-            {actual?.device && <>
-              <View style={s.detailRow}><Text style={s.detailLabel}>Model</Text><Text selectable style={s.detailValue}>{actual.device.model}</Text></View>
-              <View style={s.detailRow}><Text style={s.detailLabel}>Serial</Text><Text selectable style={s.detailValue}>{actual.device.serial}</Text></View>
-              <View style={s.detailRow}><Text style={s.detailLabel}>ID</Text><Text selectable numberOfLines={1} style={s.detailValue}>{actual.device.id}</Text></View>
-            </>}
-          </View>}
-          <ObsidianButton label="Disconnect" hint="Stops this phone’s scene. Your light keeps its current output."
-            onPress={() => perform(light.disconnect)} />
+          <TextAction label="Change light" pending={action?.key === 'disconnect' && action.state === 'pending'} onPress={() => runAction('disconnect', async () => {
+            await light.disconnect(); setRoute('discovery'); await light.scan();
+          })} />
         </View>
       </ScrollView>
-      <View pointerEvents="none" style={[s.bottomFade, { height: navHeight + 70 }]} />
-      <View accessibilityRole="tablist" style={s.nav} onLayout={event => setNavHeight(event.nativeEvent.layout.height)}>
-        {(['light', 'scenes', 'device'] as const).map(tab => <Pressable key={tab} accessibilityRole="tab"
-          accessibilityState={{ selected: destination === tab }} accessibilityLabel={`${titles[tab]}${tab === 'scenes' && light.effect.running ? ', running' : ''}`}
-          android_ripple={{ color: 'rgba(255,255,255,0.1)', borderless: true }} onPress={() => setDestination(tab)}
-          style={({ pressed }) => [s.navItem, destination === tab && s.navSelected, pressed && s.pressed]}>
-          <NavGlyph tab={tab} active={destination === tab} />
-          {destination === tab && !compactNav && <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={s.navLabel}>{titles[tab]}</Text>}
-          {tab === 'scenes' && light.effect.running && <View style={s.navLive} />}
-        </Pressable>)}
-      </View>
     </View>}
     {showcaseOpen && <ShowcaseBoundary onClose={() => setShowcaseOpen(false)}>
-      <Suspense fallback={null}><G60Showcase onClose={() => setShowcaseOpen(false)}
+      <Suspense fallback={null}><G60Showcase preview={preview} onClose={() => setShowcaseOpen(false)}
         running={light.effect.running} working={light.working} sceneError={light.effect.lastError}
         onStop={light.stopEffect} /></Suspense>
     </ShowcaseBoundary>}
@@ -307,7 +358,7 @@ function LightScreen() {
 
 export default function App() {
   const [loaded, error] = useFonts(fonts);
-  // Hold the lit canvas briefly so text never flashes in a fallback face; a font error still renders.
+  // Hold the pale canvas briefly so text never flashes in a fallback face; a font error still renders.
   if (!loaded && !error) return <View style={[s.safe, canvas]} />;
   return <SafeAreaProvider><LightScreen /></SafeAreaProvider>;
 }
@@ -316,96 +367,35 @@ const s = StyleSheet.create({
   safe: { flex: 1 }, main: { flex: 1 }, hidden: { display: 'none' },
   scroller: { flex: 1 },
   headerOverlay: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 3 },
-  headerFade: { position: 'absolute', top: 0, bottom: -36, left: 0, right: 0,
-    backgroundImage: 'linear-gradient(180deg, rgba(81, 9, 9, 0.98) 0%, rgba(81, 9, 9, 0.96) 54%, rgba(81, 9, 9, 0.76) 70%, rgba(81, 9, 9, 0.24) 87%, rgba(81, 9, 9, 0) 100%)' },
-  bottomFade: { position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 1,
-    backgroundImage: 'linear-gradient(180deg, rgba(21, 5, 5, 0) 0%, rgba(21, 5, 5, 0.08) 20%, rgba(21, 5, 5, 0.38) 42%, rgba(21, 5, 5, 0.8) 68%, rgba(21, 5, 5, 0.98) 100%)' },
-  connectionIndicator: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  // A fixed header, independent of refreshes or scene state.
+  headerBacking: { position: 'absolute', top: -56, bottom: 0, left: 0, right: 0, backgroundColor: color.background },
+  headerFade: { position: 'absolute', top: '100%', height: 48, left: 0, right: 0,
+    backgroundImage: `linear-gradient(180deg, rgba(${base}, 1) 0%, rgba(${base}, 0.96) 16%, rgba(${base}, 0.82) 32%, rgba(${base}, 0.58) 48%, rgba(${base}, 0.3) 64%, rgba(${base}, 0.1) 80%, rgba(${base}, 0.02) 94%, rgba(${base}, 0) 100%)` },
   topbar: { minHeight: 64, paddingHorizontal: 20, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     gap: 12, maxWidth: 600, width: '100%', alignSelf: 'center' },
-  title: { flex: 1, color: color.text, fontFamily: font.medium, fontSize: 18, lineHeight: 26, textAlign: 'center' },
-  circleGlyph: { color: color.text, fontFamily: font.medium, fontSize: 18, lineHeight: 24 },
-  linkDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#FF4A4A', boxShadow: '0 0 10px rgba(255, 60, 60, 0.95)' },
-  offlineDot: { backgroundColor: 'rgba(242, 210, 209, 0.45)', boxShadow: 'none' },
-  runningBar: { marginHorizontal: 20, marginBottom: 6, paddingLeft: 18, paddingRight: 5, paddingVertical: 5, borderRadius: 32,
-    flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', maxWidth: 560, alignSelf: 'stretch' },
-  runningPulse: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#FF4A4A', boxShadow: '0 0 0 4px rgba(255, 60, 60, 0.25), 0 0 12px rgba(255, 60, 60, 0.9)' },
-  runningCopy: { flex: 1, minWidth: 110, minHeight: 48, justifyContent: 'center' },
-  runningTitle: { color: color.text, fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
-  runningNote: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  runningStop: { minHeight: 48, paddingHorizontal: 18, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9,
-    backgroundColor: '#050404', backgroundImage: 'radial-gradient(ellipse 30% 95% at 15% 20%, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0) 100%), radial-gradient(ellipse 22% 80% at 89% 58%, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 100%)',
-    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 10px 20px -10px rgba(0, 0, 0, 0.9)' },
-  runningStopLabel: { color: color.text, fontFamily: font.medium, fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  page: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 36, width: '100%', maxWidth: 600, alignSelf: 'center' },
-  destination: { gap: 28 },
-  help: { borderRadius: 28, padding: 18, gap: 4 },
-  helpText: { color: color.text, fontFamily: font.regular, fontSize: 15, lineHeight: 23 },
-  stage: { paddingTop: 0 },
-  deckBack: { position: 'absolute', top: 0, left: 44, right: 44, height: 160, borderRadius: 34,
-    backgroundColor: '#6E1515', backgroundImage: 'linear-gradient(180deg, rgba(255, 170, 170, 0.3) 0%, rgba(255, 170, 170, 0) 55%)',
-    boxShadow: 'inset 0 1.5px 0 rgba(255, 220, 220, 0.45), 0 10px 24px rgba(0, 0, 0, 0.4)' },
-  deckMid: { position: 'absolute', top: 16, left: 22, right: 22, height: 160, borderRadius: 36,
-    backgroundColor: '#852222', backgroundImage: 'radial-gradient(ellipse 70% 90% at 50% 0%, rgba(255, 120, 110, 0.55) 0%, rgba(255, 120, 110, 0) 100%)',
-    boxShadow: 'inset 0 1.5px 0 rgba(255, 220, 220, 0.6), 0 12px 28px rgba(0, 0, 0, 0.45)' },
-  product: { height: 212, marginTop: 12, marginBottom: 12, zIndex: 1, overflow: 'visible' },
-  panel: { borderRadius: 36, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 24 },
-  panelCorners: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-  chipWrap: { paddingTop: 8 },
-  workingChip: { minHeight: 30, borderRadius: 15, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  workingLabel: { color: color.text, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
-  cctPanel: { paddingTop: 24, paddingBottom: 24, borderRadius: 34 },
-  orbTarget: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
-  orb: { width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center' },
-  orbOn: { backgroundColor: '#C22422',
-    backgroundImage: 'radial-gradient(circle at 36% 28%, rgba(255, 220, 220, 0.95) 0%, rgba(255, 90, 90, 0.9) 22%, rgba(194, 20, 20, 1) 58%, rgba(70, 4, 4, 1) 100%)',
-    boxShadow: '0 0 22px 4px rgba(255, 40, 40, 0.7), inset 0 -4px 8px rgba(0, 0, 0, 0.45), 0 0 0 1.5px rgba(255, 190, 190, 0.6)' },
-  orbOff: { backgroundColor: '#1A0404',
-    backgroundImage: 'radial-gradient(circle at 36% 28%, rgba(255, 200, 200, 0.28) 0%, rgba(90, 14, 14, 0.9) 40%, rgba(16, 2, 2, 1) 100%)',
-    boxShadow: 'inset 0 1px 0 rgba(255, 220, 220, 0.4), inset 0 -4px 8px rgba(0, 0, 0, 0.6), 0 6px 14px rgba(0, 0, 0, 0.5)' },
-  powerRing: { width: 20, height: 20, borderRadius: 10, borderWidth: 2.5, borderColor: color.text, alignItems: 'center' },
-  powerGap: { width: 8, height: 6, marginTop: -3 },
-  powerGapOn: { backgroundColor: '#E04040' }, powerGapOff: { backgroundColor: '#3A0808' },
-  powerStem: { position: 'absolute', top: 13, width: 2.5, height: 11, borderRadius: 1.25, backgroundColor: color.text },
-  waiting: { minHeight: 260, alignItems: 'center', justifyContent: 'center', gap: 18, paddingTop: 40 },
-  waitingTitle: { color: color.text, fontFamily: font.medium, fontSize: 18, lineHeight: 26, textAlign: 'center' },
-  issue: { borderRadius: 28, padding: 16, gap: 12 },
-  error: { color: color.error, fontFamily: font.regular, fontSize: 14, lineHeight: 21 },
-  sceneReadback: { alignItems: 'center' },
-  small: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 19, textAlign: 'center' },
-  profile: { alignItems: 'center', gap: 20, paddingTop: 12 },
-  profileHalo: { width: 220, height: 220, borderRadius: 110, alignItems: 'center', justifyContent: 'center' },
-  profileProduct: { width: 270, marginTop: 6 },
-  centerChip: { alignSelf: 'center' },
-  deviceTitle: { color: color.text, fontFamily: font.display, fontVariant: ['lining-nums'], fontSize: 28, lineHeight: 36, textAlign: 'center', paddingHorizontal: 12 },
-  stats: { flexDirection: 'row', borderRadius: 30, paddingVertical: 24, paddingHorizontal: 8 },
-  statsStack: { flexDirection: 'column', paddingHorizontal: 24, gap: 12 },
-  stat: { flexGrow: 1, flexShrink: 1, flexBasis: 0, alignItems: 'center', gap: 2, paddingHorizontal: 4 },
-  statRow: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', minHeight: 48,
-    flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 16, rowGap: 6 },
-  statValue: { color: color.text, fontFamily: font.semibold, fontSize: 18, lineHeight: 26, fontVariant: ['tabular-nums'] },
-  statLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  deviceActions: { gap: 8 },
-  details: { borderRadius: 28, paddingVertical: 12, paddingHorizontal: 18 },
-  detailRow: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', justifyContent: 'space-between', gap: 10 },
-  detailLabel: { color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
-  detailValue: { color: color.text, fontFamily: font.medium, fontSize: 14, lineHeight: 20, flexShrink: 1, textAlign: 'right' },
-  nav: { position: 'absolute', bottom: 10, left: 20, right: 20, zIndex: 2,
-    flexDirection: 'row', gap: 6, padding: 6, borderRadius: 36,
-    maxWidth: 560, alignSelf: 'stretch', backgroundColor: '#2D1A18',
-    backgroundImage: 'linear-gradient(180deg, rgba(255, 220, 210, 0.1) 0%, rgba(255, 220, 210, 0) 60%)',
-    boxShadow: 'inset 0 1px 0 rgba(255, 220, 210, 0.22), inset 0 0 0 1px rgba(255, 200, 190, 0.08), 0 14px 30px -8px rgba(0, 0, 0, 0.7)' },
-  navItem: { minHeight: 56, flex: 1, borderRadius: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 8 },
-  navSelected: { flex: 1.6, borderWidth: 1.5, borderColor: '#A06E43', backgroundColor: 'rgba(20, 6, 5, 0.6)',
-    backgroundImage: 'radial-gradient(ellipse 60% 120% at 50% 100%, rgba(255, 50, 50, 0.38) 0%, rgba(255, 50, 50, 0) 100%)',
-    boxShadow: '0 0 14px rgba(160, 110, 67, 0.35), inset 0 1px 0 rgba(255, 220, 190, 0.25)' },
-  navLabel: { color: color.text, fontFamily: font.medium, fontSize: 14, lineHeight: 20, flexShrink: 1 },
-  navLive: { position: 'absolute', top: 10, right: '30%', width: 7, height: 7, borderRadius: 4, backgroundColor: '#FF4A4A', boxShadow: '0 0 8px rgba(255, 60, 60, 0.95)' },
-  glyphSun: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
-  glyphCore: { width: 8, height: 8, borderRadius: 4 },
-  glyphGrid: { width: 20, height: 20, flexDirection: 'row', flexWrap: 'wrap', gap: 2 },
-  glyphTile: { width: 9, height: 9, borderRadius: 3, borderWidth: 1.75 },
-  glyphDevice: { width: 22, height: 16, borderRadius: 5, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
-  glyphLens: { width: 10, height: 4, borderRadius: 2 },
-  disabled: { opacity: 0.42 }, pressed: { opacity: 0.78 },
+  bluetoothNotice: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, width: '100%', maxWidth: 600, alignSelf: 'center' },
+  title: { fontFamily: font.medium, fontSize: 20, lineHeight: 28, includeFontPadding: false, flex: 1, color: color.text },
+  page: { paddingHorizontal: 20, paddingBottom: 48, gap: 20, width: '100%', maxWidth: 600, alignSelf: 'center' },
+  section: { gap: 16 },
+  product: { width: '100%', aspectRatio: 1.42, overflow: 'visible' },
+  // Refresh and writes preserve the exact same control surface.
+  gauge: { backgroundColor: 'transparent' },
+  // One wide, low card whose whole tint follows the actual white balance.
+  panel: { borderRadius: 28, paddingHorizontal: 16, paddingVertical: 12 },
+  state: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  stateLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, includeFontPadding: false },
+  connectedLabel: { color: color.success },
+  // A small round switch beside the instrument, never a second focal circle.
+  orbTarget: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  orb: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  orbOn: { backgroundColor: '#F5BE9B' },
+  orbOff: { backgroundColor: 'rgba(255, 253, 249, 0.68)' },
+  powerRing: { width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: color.text, borderTopColor: 'transparent' },
+  powerStem: { position: 'absolute', top: 13, width: 2, height: 10, borderRadius: 1, backgroundColor: color.text },
+  waiting: { minHeight: 220, alignItems: 'center', justifyContent: 'center', gap: 18, paddingTop: 24 },
+  waitingTitle: { color: color.text, fontFamily: font.medium, fontSize: 20, lineHeight: 28, includeFontPadding: false, textAlign: 'center' },
+  deviceRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  identity: { flex: 1, gap: 4 },
+  deviceTitle: { color: color.text, fontFamily: font.medium, fontSize: 20, lineHeight: 28, includeFontPadding: false, fontVariant: ['lining-nums'] },
+  pressed: { opacity: 0.78 },
 });

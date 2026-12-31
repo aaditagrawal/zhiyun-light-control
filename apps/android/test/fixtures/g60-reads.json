@@ -1,8 +1,8 @@
 {
-  "source": "docs/api-contract.md, actual G60 BLE captures 2026-10-23",
+  "source": "G60 BLE frames with a synthetic serial and matching checksum. See docs/api-contract.md.",
   "info": {
     "tx": "243c0600000101000320d4ad",
-    "rx": "243c22000100010003203038613430396530633131303031313300706c3130330000000000004f58"
+    "rx": "243c22000100010003203030303030303030303030303030303100706c313033000000000000d795"
   },
   "id": {
     "tx": "243c0600000102000520ae9c",

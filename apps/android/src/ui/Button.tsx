@@ -1,31 +1,46 @@
-import { Pressable, StyleSheet, Text } from 'react-native';
-import { glass, obsidian } from '../pattern-ui/materials';
-import { color, font, minimumTouchTarget } from './theme';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { color, font, minimumTouchTarget, radius, typography } from './theme';
+import { ActionFeedback, type ActionFeedbackState } from './ActionFeedback';
 
-/** Primary actions are glossy obsidian capsules; secondary actions are frosted glass. Red is reserved for light. */
-export function Button({ label, onPress, disabled = false, secondary = false, hint }: {
+/** Plain round flat actions: a warm peach fill for primary, a pale fill for secondary. No rims, gradients or shadows. */
+export function Button({ label, accessibilityLabel, onPress, disabled = false, secondary = false, pending = false, hint, feedback }: {
   label: string;
+  accessibilityLabel?: string;
   onPress: () => void;
   disabled?: boolean;
   secondary?: boolean;
+  pending?: boolean;
   hint?: string;
+  feedback?: ActionFeedbackState;
 }) {
+  const responding = feedback === 'pending';
+  const blocked = disabled || responding;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint}
-      accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} android_ripple={{ color: 'rgba(255,255,255,0.12)' }}
-      style={({ pressed }) => [s.button, secondary ? glass : obsidian, disabled && s.disabled, pressed && s.pressed]}>
-      <Text style={[s.label, secondary && s.secondaryLabel]}>{label}</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityHint={hint}
+      accessibilityState={{ disabled: blocked, busy: pending || responding }}
+      accessibilityValue={feedback && feedback !== 'idle' ? { text: responding ? 'In progress' : feedback === 'success' ? 'Complete' : 'Try again' } : undefined}
+      disabled={blocked} onPress={onPress} android_ripple={{ color: 'rgba(75,58,53,0.08)' }}
+      style={({ pressed }) => [s.button, feedback !== undefined && s.feedbackButton, secondary ? s.secondary : s.primary,
+        disabled && !pending && !responding && s.disabled, pressed && s.pressed]}>
+      {feedback !== undefined && <ActionFeedback state={feedback} />}
+      <Text style={[s.label, feedback !== undefined && s.feedbackLabel, secondary && s.secondaryLabel]}>{label}</Text>
+      {feedback !== undefined && <View accessible={false} style={s.balance} />}
     </Pressable>
   );
 }
 
 const s = StyleSheet.create({
   button: {
-    minHeight: Math.max(56, minimumTouchTarget), minWidth: minimumTouchTarget, borderRadius: 28,
-    paddingVertical: 14, paddingHorizontal: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 1,
+    minHeight: Math.max(radius.action * 2, minimumTouchTarget), minWidth: minimumTouchTarget, borderRadius: radius.action,
+    paddingVertical: 12, paddingHorizontal: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 1, overflow: 'hidden',
   },
-  label: { color: color.text, fontFamily: font.regular, fontSize: 16, lineHeight: 22, textAlign: 'center' },
+  primary: { backgroundColor: '#F5BE9B' },
+  secondary: { backgroundColor: 'rgba(255, 253, 249, 0.7)' },
+  feedbackButton: { flexDirection: 'row', gap: 10 },
+  feedbackLabel: { flexShrink: 1 },
+  balance: { width: 22, height: 22, flexShrink: 0 },
+  label: { ...typography.action, color: color.text, textAlign: 'center' },
   secondaryLabel: { fontFamily: font.medium, fontSize: 15 },
   disabled: { opacity: 0.42 },
-  pressed: { opacity: 0.8, transform: [{ scale: 0.985 }] },
+  pressed: { opacity: 0.8 },
 });

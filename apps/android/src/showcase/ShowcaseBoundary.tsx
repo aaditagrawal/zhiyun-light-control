@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import type { ReactNode } from 'react';
 import { Modal, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ObsidianButton } from '../pattern-ui/materials';
 import { G60Artwork } from '../ui/G60Artwork';
@@ -14,6 +15,7 @@ export class ShowcaseBoundary extends Component<{ onClose: () => void; children:
     if (!this.state.failed) return this.props.children;
     return <Modal visible statusBarTranslucent navigationBarTranslucent onRequestClose={this.props.onClose}>
       <SafeAreaView style={s.screen}>
+        <StatusBar style="dark" />
         <View style={s.product}><G60Artwork /></View>
         <Text accessibilityLiveRegion="polite" style={s.message}>The 3D preview is unavailable.</Text>
         <ObsidianButton label="Close preview" onPress={this.props.onClose} />
@@ -22,7 +24,7 @@ export class ShowcaseBoundary extends Component<{ onClose: () => void; children:
   }
 }
 const s = StyleSheet.create({
-  screen: { flex: 1, justifyContent: 'center', padding: 24, gap: 24, backgroundColor: '#150505' },
+  screen: { flex: 1, justifyContent: 'center', padding: 24, gap: 24, backgroundColor: color.background },
   product: { width: '100%', flexShrink: 1 },
-  message: { color: color.text, fontFamily: font.regular, fontSize: 16, lineHeight: 24, textAlign: 'center' },
+  message: { color: color.text, fontFamily: font.regular, fontSize: 15, lineHeight: 22, textAlign: 'center' },
 });

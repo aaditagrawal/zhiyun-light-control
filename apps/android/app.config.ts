@@ -3,14 +3,14 @@ import type { ExpoConfig } from 'expo/config';
 const config: ExpoConfig = {
   name: 'Lighttime',
   slug: 'lighttime-android',
-  version: '0.3.0-preview.3',
+  version: '0.3.0-preview.12',
   scheme: 'lighttime',
   orientation: 'portrait',
-  userInterfaceStyle: 'dark',
+  userInterfaceStyle: 'light',
   platforms: ['android'],
   android: {
     package: 'dev.lighttime.android',
-    versionCode: 6,
+    versionCode: 15,
     // Native BLE is the only transport. No location data, media, or camera access.
     blockedPermissions: [
       'android.permission.RECORD_AUDIO',
@@ -28,6 +28,7 @@ const config: ExpoConfig = {
     }],
     './plugins/with-android-ble.cjs',
     './plugins/with-lighttime-art.cjs',
+    './plugins/with-apk-packaging.cjs',
   ],
 };
 

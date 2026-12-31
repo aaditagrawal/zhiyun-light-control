@@ -1,15 +1,14 @@
-# Bundled type
+# General Sans
 
-Poppins supplies the interface text and values. Playfair Display supplies the
-short display headings. The app loads these local files with `expo-font`; no
-font download or network connection is needed at runtime.
+The Android interface uses the original Light, Regular and Medium faces of
+[General Sans by Indian Type Foundry](https://www.fontshare.com/fonts/general-sans).
+Review the [ITF Free Font License](GeneralSans-FFL.txt) before downloading.
 
-The original font files are unmodified. `PlayfairDisplay.ttf` is the variable
-weight font. `provenance.json` records the pinned Google Fonts commit, original
-URLs and SHA-256 digests. Family copyright and full SIL Open Font License 1.1
-texts are retained beside the files. The Android art config plugin also copies
-both license texts into the APK's `assets/licenses/` directory.
+Run `bun run prepare:fonts` in `apps/android`. Each checkout downloads the archive
+directly from Fontshare and verifies all three faces and the license against
+[the pinned hashes](../../../../scripts/fetch-fonts.py). Verified files work
+offline. To prepare them manually, place the three unmodified TTFs from
+`GeneralSans_Complete/Fonts/WEB/fonts/` in this directory and run the same check.
 
-Use these registered family names consistently in native and layout-fixture
-styles: `Poppins-Regular`, `Poppins-Medium`, `Poppins-SemiBold` and
-`PlayfairDisplay`.
+The app embeds the fonts and includes the license in its Android assets.
+Keep the font files out of Git and standalone downloads.

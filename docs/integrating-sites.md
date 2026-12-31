@@ -18,33 +18,6 @@ readback, or discovers a single light if disconnected. If more than one light
 is found, return the choice to the user; never choose arbitrarily. The built-in
 controller offers **Choose a light**, followed by a nearby-device selector.
 
-## Copy-paste brief for your coding agent
-
-```text
-Integrate the ZHIYUN MOLUS G60 using this Lighttime repository. Read AGENTS.md,
-docs/integrating-sites.md and docs/api-contract.md. Use the shared HTTP bridge;
-start it with uv run --frozen lighttime. One nearby PL103 connects automatically.
-Use BridgeClient.connect() without an address, or POST /v1/connect with {}.
-No token field or address setup is needed in the primary flow.
-
-For a static site served by the bridge, import BridgeClient and EFFECT_PRESETS
-from /lighttime.js and use { baseUrl: location.origin }. Start with
-examples/site-controller/index.html and serve it with
-uv run --frozen lighttime serve --web-root examples/site-controller.
-For a bundled app, build packages/sdk and bun add its absolute local path or
-packed archive; @lighttime/sdk is not published to npm. A default BridgeClient
-targets http://127.0.0.1:8877. Use a configured private HTTPS bridge URL or a
-same-origin proxy when the app runs remotely.
-
-Implement whole-percent brightness 0–100, CCT 2700–6500 in 100 K steps,
-soft off/on and optional shared effects. Keep requested settings, actual
-readback and errors separate. Show success only from returned verified state.
-Reuse the bridge's connection; do not open a second BLE controller. Dispose
-client requests/streams when the page detaches, preserving shared hardware.
-Surface connection errors and multiple-light selection clearly. Check the
-existing contracts and tests; do not claim hardware validation from mocks.
-```
-
 ## Static HTML: no SDK install or build
 
 The bridge serves a self-contained ES module at `/lighttime.js`. Start the

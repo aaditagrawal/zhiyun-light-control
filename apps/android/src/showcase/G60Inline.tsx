@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { AccessibilityInfo, Animated, AppState, Pressable, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, StyleSheet, View } from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
-import { glass } from '../pattern-ui/materials';
-import { color } from '../ui/theme';
-import { isShowcaseNavigation, parseShowcaseEvent, showcaseCommandScript, showcaseUri, SHOWCASE_LOAD_PHASES, TouchLock } from './bridge';
+import { lampPreviewScript, type LampPreview, isShowcaseNavigation, parseShowcaseEvent, showcaseCommandScript, showcaseUri, SHOWCASE_LOAD_PHASES, TouchLock } from './bridge';
 import { ShowcaseLoadBudget } from './loading';
 import type { ShowcaseCommand } from './bridge';
 
@@ -15,10 +13,13 @@ const LOG = 'G60 inline';
 /**
  * The in-place G60 model: a transparent viewer over the native glow, turning slowly by default and
  * dragged or pinched directly. The still artwork stays above it until the renderer is ready, and returns
- * on any failure. It has no connection to Bluetooth or output settings.
+ * on any failure. It can receive output previews but cannot control Bluetooth.
  */
-export default function G60Inline({ active, still, onInteractionChange }: {
-  active: boolean; still: ReactNode; onInteractionChange: (active: boolean) => void;
+export default function G60Inline({ preview, active, still, onInteractionChange, onExplore, onStatusChange, onRetry }: {
+  preview?: LampPreview;
+  active: boolean; still: ReactNode; onInteractionChange: (active: boolean) => void; onExplore?: () => void;
+  onStatusChange?: (status: 'loading' | 'ready' | 'error') => void;
+  onRetry?: () => void;
 }) {
   const viewer = useRef<WebView<object>>(null);
   const currentAttempt = useRef(0);
@@ -35,10 +36,19 @@ export default function G60Inline({ active, still, onInteractionChange }: {
   const stillOpacity = useRef(new Animated.Value(1)).current;
   const notify = useRef(onInteractionChange);
   notify.current = onInteractionChange;
+  const explore = useRef(onExplore);
+  explore.current = onExplore;
   const [touches] = useState(() => new TouchLock(locked => notify.current(locked)));
   const running = active && appActive;
-  const live = useRef({ running, spinning, reducedMotion });
-  live.current = { running, spinning, reducedMotion };
+  const live = useRef({ running, spinning, reducedMotion, ready: status === 'ready' });
+  live.current = { running, spinning, reducedMotion, ready: status === 'ready' };
+
+  const brightness = preview?.brightness, cct = preview?.cct;
+  useEffect(() => {
+    if (status !== 'ready' || !running || brightness == null || cct == null) return;
+    const script = lampPreviewScript({ brightness, cct });
+    if (script) viewer.current?.injectJavaScript(script);
+  }, [brightness, cct, status, running]);
 
   const command = useCallback((action: ShowcaseCommand) => {
     viewer.current?.injectJavaScript(showcaseCommandScript(action));
@@ -46,7 +56,6 @@ export default function G60Inline({ active, still, onInteractionChange }: {
   // The reduced-motion choice is fixed per load, so later changes only stop a running spin.
   const source = useMemo(() => reducedMotion === null ? null : { uri: showcaseUri({ inline: true, reducedMotion }) },
     [reducedMotion]);
-  const report = () => viewer.current?.injectJavaScript(`(()=>{const state=window.G60Showcase?.getState();window.ReactNativeWebView?.postMessage(JSON.stringify({type:'diagnostic',phase:'inline',inline:state?.inline,ready:state?.ready,spinning:state?.spinning,spinActive:state?.spinActive,reducedMotion:state?.reducedMotion,quality:state?.quality,renderer:state?.renderer,loadMs:window.G60Showcase?.loadMs,visibility:document.visibilityState}));})();true;`);
 
   useEffect(() => {
     let mounted = true;
@@ -60,7 +69,10 @@ export default function G60Inline({ active, still, onInteractionChange }: {
     return () => { mounted = false; change.remove(); };
   }, [command]);
   useEffect(() => {
-    const listener = AppState.addEventListener('change', next => setAppActive(next === 'active'));
+    const listener = AppState.addEventListener('change', next => {
+      if (next !== 'active') { touches.release(); command('pause'); }
+      setAppActive(next === 'active');
+    });
     return () => { listener.remove(); accepting.current = false; command('dispose'); touches.release(); };
   }, [command, touches]);
   // Offscreen, covered or backgrounded: stop drawing and give the page back its scroll.
@@ -90,11 +102,14 @@ export default function G60Inline({ active, still, onInteractionChange }: {
 
   const fail = (fromAttempt: number, reason: string) => {
     if (fromAttempt !== currentAttempt.current || !accepting.current) return;
-    accepting.current = false; console.warn(LOG, reason); setStatus('error');
+    accepting.current = false; touches.release(); console.warn(LOG, reason); setStatus('error');
+  };
+  const openFullScreen = () => {
+    if (!live.current.running || AppState.currentState !== 'active' || !explore.current) return;
+    touches.release(); command('pause'); explore.current();
   };
   const message = (event: WebViewMessageEvent, fromAttempt: number) => {
     if (fromAttempt !== currentAttempt.current || !accepting.current) return;
-    if (event.nativeEvent.data.length <= 1024) console.info(LOG, event.nativeEvent.data);
     const data = parseShowcaseEvent(event.nativeEvent.data);
     if (data?.type === 'progress') {
       const phase = SHOWCASE_LOAD_PHASES.indexOf(data.phase);
@@ -104,9 +119,12 @@ export default function G60Inline({ active, still, onInteractionChange }: {
     } else if (data?.type === 'ready') {
       setStatus('ready');
       command(live.current.running ? 'resume' : 'pause');
-      report();
     } else if (data?.type === 'error') fail(fromAttempt, 'page error');
     else if (data?.type === 'state') setSpinning(data.spinning);
+    else if (data?.type === 'gesture') {
+      if (live.current.running && AppState.currentState === 'active' && live.current.ready) touches.page(data.active);
+      else touches.release();
+    } else if (data?.type === 'expand' && live.current.running && live.current.ready) openFullScreen();
   };
   const retry = () => {
     currentAttempt.current += 1; accepting.current = true;
@@ -115,15 +133,29 @@ export default function G60Inline({ active, still, onInteractionChange }: {
     setAttempt(currentAttempt.current);
   };
   const ready = status === 'ready';
-  // Touches reach this wrapper only from the viewer; the overlaid buttons are siblings.
+  useEffect(() => { onStatusChange?.(status); }, [status, onStatusChange]);
+  // Native touch bubbling prevents the parent scroll from stealing an orbit before page messages arrive.
   const touchStart = (event: GestureResponderEvent) => {
-    if (ready) touches.start(event.nativeEvent.changedTouches, event.nativeEvent.touches.length);
+    if (ready && live.current.running && AppState.currentState === 'active') {
+      touches.start(event.nativeEvent.changedTouches, event.nativeEvent.touches.length);
+    }
   };
   const touchEnd = (event: GestureResponderEvent) => touches.end(event.nativeEvent.changedTouches, event.nativeEvent.touches.length);
 
   return <>
     <View accessible accessibilityRole="image"
       accessibilityLabel={`Illustrative G60 model${ready ? spinning ? ', turning' : ', paused' : ''}`}
+      accessibilityHint={`Drag to rotate, pinch to zoom.${onExplore ? ' Double-tap to open full screen.' : ''}`}
+      accessibilityActions={[
+        ...(onExplore ? [{ name: 'openFullScreen', label: 'Open full-screen model' }] : []),
+        ...(ready ? [{ name: 'toggleSpin', label: spinning ? 'Pause model spin' : 'Spin model' }] : []),
+        ...(status === 'error' ? [{ name: 'retry', label: 'Retry 3D model' }] : []),
+      ]}
+      onAccessibilityAction={event => {
+        if (event.nativeEvent.actionName === 'openFullScreen') openFullScreen();
+        else if (event.nativeEvent.actionName === 'toggleSpin' && ready) command('spin');
+        else if (event.nativeEvent.actionName === 'retry' && status === 'error') (onRetry ?? retry)();
+      }}
       onTouchStart={touchStart} onTouchEnd={touchEnd} onTouchCancel={() => touches.release()} style={s.fill}>
       {status !== 'error' && source && <WebView<object> key={attempt} ref={viewer} source={source}
         style={s.webview} containerStyle={s.webContainer}
@@ -140,16 +172,6 @@ export default function G60Inline({ active, still, onInteractionChange }: {
     </View>
     {stillShown && <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants"
       style={[s.fill, { opacity: stillOpacity }]}>{still}</Animated.View>}
-    {ready && <Pressable accessibilityRole="button" accessibilityLabel={spinning ? 'Pause model spin' : 'Spin model'}
-      accessibilityState={{ selected: spinning }} hitSlop={4} onPress={() => command('spin')}
-      style={({ pressed }) => [s.round, glass, pressed && s.pressed]}>
-      {spinning ? <View accessible={false} style={s.pauseGlyph}><View style={s.pauseLine} /><View style={s.pauseLine} /></View>
-        : <View accessible={false} style={s.spinGlyph}><View style={s.spinArrow} /></View>}
-    </Pressable>}
-    {status === 'error' && <Pressable accessibilityRole="button" accessibilityLabel="Retry 3D model" hitSlop={4}
-      onPress={retry} style={({ pressed }) => [s.round, glass, pressed && s.pressed]}>
-      <View accessible={false} style={s.spinGlyph}><View style={s.spinArrow} /></View>
-    </Pressable>}
   </>;
 }
 
@@ -157,10 +179,4 @@ const s = StyleSheet.create({
   fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
   webContainer: { flex: 1, alignSelf: 'stretch', backgroundColor: 'transparent' },
   webview: { flex: 1, backgroundColor: 'transparent' },
-  round: { position: 'absolute', right: '18%', bottom: 8, width: 48, height: 48, borderRadius: 24,
-    alignItems: 'center', justifyContent: 'center' },
-  pressed: { opacity: 0.7 },
-  pauseGlyph: { flexDirection: 'row', gap: 5 }, pauseLine: { width: 3, height: 16, borderRadius: 1, backgroundColor: color.text },
-  spinGlyph: { width: 20, height: 20, borderWidth: 2, borderColor: color.text, borderRightColor: 'transparent', borderRadius: 10, transform: [{ rotate: '-30deg' }] },
-  spinArrow: { position: 'absolute', right: -1, top: -2, width: 7, height: 7, borderTopWidth: 2, borderRightWidth: 2, borderColor: color.text, transform: [{ rotate: '15deg' }] },
 });

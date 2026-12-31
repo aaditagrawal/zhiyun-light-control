@@ -10,7 +10,7 @@ const bytes = (hex: string) => Uint8Array.from(hex.match(/../g)!.map((pair) => N
 const hex = (data: Uint8Array) => Array.from(data, (byte) => byte.toString(16).padStart(2, '0')).join('');
 type Notify = (error: Error | null, characteristic: { value: string } | null) => void;
 
-function nativeHarness({ unsupported = false, ignoreWrites = false } = {}) {
+function nativeHarness({ unsupported = false, ignoreWrites = false, maximumMtu = 185 } = {}) {
   let notify: Notify | undefined;
   let dropped: (() => void) | undefined;
   let connected = false;
@@ -24,6 +24,11 @@ function nativeHarness({ unsupported = false, ignoreWrites = false } = {}) {
   const chunks: number[] = [];
   const device = {
     id: 'test-g60',
+    mtu: 23,
+    requestMTU: async (requested: number) => {
+      device.mtu = Math.min(requested, maximumMtu);
+      return device;
+    },
     discoverAllServicesAndCharacteristics: async () => device,
     services: async () => [{ uuid: G60_SERVICE }],
     characteristicsForService: async (service: string) => {
@@ -63,8 +68,11 @@ function nativeHarness({ unsupported = false, ignoreWrites = false } = {}) {
         if (command === 0x1001) responseView.setFloat32(13, brightness, true);
         if (command === 0x1002) responseView.setUint16(13, cct, true);
         responseView.setUint16(response.length - 2, crc16Xmodem(response.subarray(4, -2)), true);
-        // Real native callbacks carry Base64, with notification boundaries unrelated to frames.
-        for (const part of [response.slice(0, 7), response.slice(7)]) {
+        // The physical G60's notification is truncated to MTU-3; it does not send
+        // the rest of its identity reply as a second notification at MTU 23.
+        const received = response.slice(0, device.mtu - 3);
+        // Retain coverage of fragmentation after the native MTU limit is applied.
+        for (const part of [received.slice(0, 7), received.slice(7)]) {
           notify?.(null, { value: fromByteArray(part) });
         }
       }
@@ -90,8 +98,8 @@ function nativeHarness({ unsupported = false, ignoreWrites = false } = {}) {
 
 describe('Android BLE integration with captured G60 frames', () => {
   test('discovers a PL103 from its name without requiring service advertisements', () => {
-    expect(advertisedLight({ id: 'a', localName: 'PL103_EDFE', name: null, rssi: -61 }))
-      .toEqual({ id: 'a', name: 'PL103_EDFE', rssi: -61 });
+    expect(advertisedLight({ id: 'a', localName: 'PL103_1234', name: null, rssi: -61 }))
+      .toEqual({ id: 'a', name: 'PL103_1234', rssi: -61 });
     expect(advertisedLight({ id: 'b', localName: null, name: 'pl103_demo', rssi: null })?.id).toBe('b');
     expect(advertisedLight({ id: 'c', localName: 'Unrelated', name: null, rssi: -40 })).toBeNull();
   });
@@ -101,7 +109,7 @@ describe('Android BLE integration with captured G60 frames', () => {
     const light = new LightController(new BleProtocolTransport(new NativeBleAdapter(native.manager, 'test-g60')));
     const state = await light.connect();
     expect(native.frames).toEqual([captures.info.tx, captures.id.tx, captures.brightness.tx, captures.cct.tx]);
-    expect(state).toMatchObject({ connected: true, brightness: 5, cct: 5000, power: true, device: { id: 0, model: 'pl103', serial: '08a409e0c1100113' } });
+    expect(state).toMatchObject({ connected: true, brightness: 5, cct: 5000, power: true, device: { id: 0, model: 'pl103', serial: '0000000000000001' } });
     await light.disconnect();
     expect(native.monitorRemovals).toBe(1);
     expect(native.disconnectRemovals).toBe(1);
@@ -147,6 +155,52 @@ describe('Android BLE integration with captured G60 frames', () => {
     const native = nativeHarness({ unsupported: true });
     const adapter = new NativeBleAdapter(native.manager, 'test-g60');
     await expect(adapter.connect()).rejects.toThrow('Unsupported light');
+    expect(native.frames).toEqual([]);
+    expect(native.cancelled).toBeGreaterThan(0);
+  });
+
+  test('negotiates enough notification space for the captured identity before any query', async () => {
+    const native = nativeHarness({ maximumMtu: 43 });
+    const light = new LightController(new BleProtocolTransport(new NativeBleAdapter(native.manager, 'test-g60'), { timeoutMs: 100 }));
+    expect(bytes(captures.info.rx).length).toBe(40);
+    expect(native.device.mtu).toBe(23);
+    expect((await light.connect()).device?.model).toBe('pl103');
+    expect(native.device.mtu).toBeGreaterThanOrEqual(bytes(captures.info.rx).length + 3);
+    expect(native.frames).toEqual([captures.info.tx, captures.id.tx, captures.brightness.tx, captures.cct.tx]);
+    await light.disconnect();
+  });
+
+  test('rejects an insufficient negotiated MTU before queries and releases the connection', async () => {
+    const native = nativeHarness({ maximumMtu: 23 });
+    const adapter = new NativeBleAdapter(native.manager, 'test-g60');
+    await expect(adapter.connect()).rejects.toThrow('packet size is too small');
+    expect(native.frames).toEqual([]);
+    expect(native.cancelled).toBeGreaterThan(0);
+  });
+
+  test('an MTU negotiation failure closes the native connection and preserves its cause', async () => {
+    const native = nativeHarness();
+    native.device.requestMTU = async () => { throw new Error('MTU negotiation failed'); };
+    const adapter = new NativeBleAdapter(native.manager, 'test-g60');
+    await expect(adapter.connect()).rejects.toThrow('MTU negotiation failed');
+    expect(native.frames).toEqual([]);
+    expect(native.cancelled).toBeGreaterThan(0);
+  });
+
+  test('cleanup during MTU negotiation prevents late discovery and protocol writes', async () => {
+    const native = nativeHarness();
+    let release!: (device: Device) => void;
+    const pending = new Promise<Device>((resolve) => { release = resolve; });
+    native.device.requestMTU = () => pending;
+    let discoveries = 0;
+    native.device.discoverAllServicesAndCharacteristics = async () => { ++discoveries; return native.device; };
+    const adapter = new NativeBleAdapter(native.manager, 'test-g60');
+    const connecting = adapter.connect().catch((error: unknown) => error);
+    await Promise.resolve();
+    await adapter.disconnect();
+    release(native.device);
+    expect(await connecting).toBeInstanceOf(Error);
+    expect(discoveries).toBe(0);
     expect(native.frames).toEqual([]);
     expect(native.cancelled).toBeGreaterThan(0);
   });

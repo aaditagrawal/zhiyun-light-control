@@ -155,7 +155,7 @@ See [effect behavior and lifecycle details](effects.md).
 
 The actual light was connected and GATT inspected on 2026-10-23:
 
-- Name prefix PL103 (e.g. PL103_EDFE), manufacturer ID 0x0905.
+- Name prefix PL103 (e.g. PL103_1234), manufacturer ID 0x0905.
 - Service `0000fee9-0000-1000-8000-00805f9b34fb` (may not be advertised).
 - Write `d44bc439-abfd-45a2-b575-925416129600`, supports write with response.
 - Notify `d44bc439-abfd-45a2-b575-925416129601`.
@@ -180,11 +180,11 @@ brightness/CCT reads on USB did not respond in the local test.
 - Read payload value fields are zeroed. Responses contain the same payload
   structure and actual value. Poll after writes to verify device state.
 
-Actual frames captured from the G60:
+G60 frames with a synthetic serial number and a matching checksum in the info reply.
 
 ```
 info tx 243c0600000101000320d4ad
-info rx 243c22000100010003203038613430396530633131303031313300706c3130330000000000004f58
+info rx 243c22000100010003203030303030303030303030303030303100706c313033000000000000d795
 id tx   243c0600000102000520ae9c
 id rx   243c0800010002000520000010f6
 dim tx  243c0d000001030001100000000000000018ad

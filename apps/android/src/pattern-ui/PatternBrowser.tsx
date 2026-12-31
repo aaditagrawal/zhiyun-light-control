@@ -1,97 +1,109 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { createEffectForm, EFFECT_CHOICES, effectConfigFromForm } from '../effectForm';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import { EFFECT_CHOICES } from '../effectForm';
 import type { EffectChoiceId } from '../effectForm';
-import { PATTERN_GROUPS, SCENE_LOOKS, SCENE_ORDER } from './catalog';
-import { CheckGlyph, GlassChip, LoopGlyph, Rim, glass, softShadow } from './materials';
+import { SCENE_ORDER } from './catalog';
 import { colors as c, type as t } from './palette';
-import { previewEffect } from './preview';
 import type { PatternPreview } from './preview';
-import { Waveform } from './Waveform';
+import { ActionFeedback } from '../ui/ActionFeedback';
 
-const thumbnails = Object.fromEntries(EFFECT_CHOICES.map(choice => [choice.id,
-  previewEffect(effectConfigFromForm(createEffectForm(choice.id))).preview,
-])) as Record<EffectChoiceId, PatternPreview | null>;
+const FEATURED: readonly EffectChoiceId[] = ['candle', 'breathe', 'sunrise15', 'heartbeat'];
+const ALL_SCENES = [...FEATURED, ...SCENE_ORDER.filter(id => !FEATURED.includes(id))];
 
-export function PatternBrowser({ groupIndex, onGroup, selected, running, preview, onSelect }: {
+export function PatternBrowser({ selected, running, startingId = null, disabled = false, onStart, onSelect, customizing = false, onCustomize }: {
   groupIndex: number; onGroup: (index: number) => void; selected: EffectChoiceId; running: EffectChoiceId | null;
-  preview: PatternPreview | null; onSelect: (id: EffectChoiceId) => void;
+  preview: PatternPreview | null; disabled?: boolean; onStart?: (id: EffectChoiceId) => void; onSelect: (id: EffectChoiceId) => void;
+  startingId?: EffectChoiceId | null; customizing?: boolean; onCustomize?: () => void;
 }) {
-  const group = PATTERN_GROUPS[groupIndex]!;
+  const [showAll, setShowAll] = useState(false);
+  const { fontScale } = useWindowDimensions();
+  const compact = FEATURED.includes(selected) ? FEATURED : [...FEATURED.slice(0, 3), selected];
+  const visible = showAll ? ALL_SCENES : compact;
   return <View style={s.browser}>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} removeClippedSubviews={false} style={s.bleed}
-      contentContainerStyle={[s.gutter, s.tabs]}>
-      {PATTERN_GROUPS.map((item, index) => {
-        const active = groupIndex === index;
-        return <Pressable key={item.title} accessibilityRole="tab" accessibilityState={{ selected: active }}
-          accessibilityLabel={`${item.title}, ${item.ids.length} ${item.ids.length === 1 ? 'scene' : 'scenes'}`}
-          onPress={() => onGroup(index)} style={({ pressed }) => [s.tab, active ? s.tabActive : glass, pressed && s.pressed]}>
-          <Text style={[s.tabLabel, active && s.tabLabelActive]}>{item.title}</Text>
-        </Pressable>;
-      })}
-    </ScrollView>
-    <ScrollView key={group.title} horizontal showsHorizontalScrollIndicator={false} removeClippedSubviews={false} style={s.bleed}
-      contentContainerStyle={[s.gutter, s.cards]}>
-      {group.ids.map(id => {
+    <View style={s.grid}>
+      {visible.map((id, index) => {
         const choice = EFFECT_CHOICES.find(item => item.id === id)!;
-        const active = id === selected;
-        const waveform = active ? preview : thumbnails[id];
-        const look = SCENE_LOOKS[id];
-        const [light, vivid, deep] = look.tone;
-        const runLabel = thumbnails[id]?.runLabel ?? 'Preset';
-        return <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: active }}
-          accessibilityLabel={`${choice.title}. ${choice.note} ${runLabel}.${running === id ? ' Running.' : ''}`}
-          accessibilityHint="Select to preview and tune. The light stays unchanged."
-          onPress={() => onSelect(id)} style={({ pressed }) => [s.card, {
-            backgroundColor: vivid, backgroundImage: `linear-gradient(168deg, ${light} 0%, ${vivid} 55%, ${deep} 100%)`,
-          }, active && s.cardActive, pressed && s.pressed]}>
-          <View pointerEvents="none" style={s.scrim} />
-          {waveform && <View pointerEvents="none" style={s.silhouette}><Waveform preview={waveform} variant="silhouette" height={46} /></View>}
-          <GlassChip label={runLabel === 'Until stopped' ? undefined : runLabel} dot={running === id ? c.white : undefined}>
-            {runLabel === 'Until stopped' && <LoopGlyph />}
-          </GlassChip>
-          <Text style={s.cardTitle}>{choice.title}</Text>
-          <Text accessible={false} numberOfLines={1} maxFontSizeMultiplier={1.2} style={s.number}>
-            {String(SCENE_ORDER.indexOf(id) + 1).padStart(2, '0')}
-          </Text>
-          {active && <View style={s.check}><CheckGlyph /></View>}
-          <Rim radius={30} strength={active ? 1.15 : 0.5} rim={active ? '255, 236, 238' : undefined} />
+        const palette = TINTS[index % TINTS.length]!;
+        const live = running === id;
+        const starting = startingId === id;
+        return <Pressable key={id} accessibilityRole="button" accessibilityState={{ disabled, selected: live, busy: starting }}
+          accessibilityLabel={`Start ${choice.title}`}
+          accessibilityHint={starting ? `Starting ${choice.title}.` : `${choice.note} Starts this preset on your light.${live ? ' This scene is currently running.' : ''}`}
+          disabled={disabled} onPress={() => (onStart ?? onSelect)(id)}
+          style={({ pressed }) => [s.card, {
+            flexBasis: fontScale > 1.3 ? '100%' : '46%',
+            backgroundColor: palette.edge,
+            backgroundImage: diffuse(palette.rgb, index % 2 ? '53% 48%' : '48% 55%'),
+          }, pressed && s.pressed]}>
+          <View accessible={false} pointerEvents="none" style={s.symbolSlot}>
+            {starting ? <ActionFeedback state="pending" size={18} />
+              : live ? <View testID={`scene-running-${id}`} style={s.runningBars}>
+                <View style={[s.runningBar, { backgroundColor: palette.ink }]} />
+                <View style={[s.runningBar, { backgroundColor: palette.ink }]} />
+              </View> : <SceneSymbol id={id} ink={palette.ink} />}
+          </View>
+          <View style={s.nameRow}>
+            <Text style={[s.cardTitle, { color: palette.ink }]}>{choice.title}</Text>
+          </View>
         </Pressable>;
       })}
-    </ScrollView>
+    </View>
+    <View style={s.footer}>
+      {onCustomize && <Pressable accessibilityRole="button" accessibilityLabel="Customize scene"
+        accessibilityState={{ expanded: customizing }} accessibilityHint="Edit a scene before starting it."
+        onPress={onCustomize} style={({ pressed }) => [s.customize, pressed && s.pressed]}>
+        <Text style={s.allScenesLabel}>{customizing ? 'Done' : 'Customize'}</Text>
+      </Pressable>}
+      <Pressable accessibilityRole="button" accessibilityLabel={showAll ? 'Show fewer scenes' : 'All scenes'}
+      accessibilityState={{ expanded: showAll }} onPress={() => setShowAll(open => !open)}
+      style={({ pressed }) => [s.allScenes, pressed && s.pressed]}>
+      <Text style={s.allScenesLabel}>{showAll ? 'Less' : 'All scenes'}</Text>
+      </Pressable>
+    </View>
   </View>;
 }
 
-// Rows bleed to the screen edges, then pad their content back in by the same amount. The
-// padding is a transparent gutter sized to the soft shadow reach (`softShadow` below:
-// offset + blur under, blur − offset above), so nothing inside is cut into a slab.
-const PAGE = 20;
-const ABOVE = 18;
-const BELOW = 40;
+// The same hue continues into the edge: eight eased stops avoid a bright disc or visible knee.
+const TINTS = [
+  { edge: '#FFC0DC', rgb: '243, 45, 145', ink: '#4B2036' },
+  { edge: '#E3C4F4', rgb: '174, 87, 232', ink: '#432651' },
+  { edge: '#FFD0A6', rgb: '255, 137, 39', ink: '#613721' },
+  { edge: '#B5E7F8', rgb: '49, 181, 231', ink: '#20465A' },
+] as const;
+const diffuse = (rgb: string, at: string) => `radial-gradient(ellipse 72% 72% at ${at}, `
+  + `rgba(${rgb},0.92) 0%, rgba(${rgb},0.84) 12%, rgba(${rgb},0.65) 29%, rgba(${rgb},0.42) 47%, `
+  + `rgba(${rgb},0.21) 65%, rgba(${rgb},0.075) 82%, rgba(${rgb},0.015) 94%, rgba(${rgb},0) 100%)`;
+
+function SceneSymbol({ id, ink }: { id: EffectChoiceId; ink: string }) {
+  const path = id === 'candle' || id === 'fireplace'
+    ? 'M12 3c1 5 6 6 6 11a6 6 0 0 1-12 0c0-3 2-5 3-6 0 3 1 4 2 4 2-2 2-5 1-9Z M12 14c-2 2-2 4 0 5'
+    : id === 'breathe' || id === 'cct-sweep'
+    ? 'M19 4C8 3 3 8 6 15s15 4 13-11Z M7 18l9-10'
+    : id === 'sunrise15' || id === 'sunset' || id === 'fade-in' || id === 'fade-out'
+    ? 'M3 18h18 M6 15a6 6 0 0 1 12 0 M12 3v2 M4 7l2 2 M20 7l-2 2'
+    : id === 'heartbeat' || id === 'emergency'
+    ? 'M2 12h5l3-7 4 14 3-7h5'
+    : id === 'storm' || id === 'paparazzi'
+    ? 'M14 2 5 13h7l-2 9 9-12h-7Z'
+    : 'M10 7H7a5 5 0 0 0 0 10h3 M14 7h3a5 5 0 0 1 0 10h-3 M8 12h8';
+  return <Svg width={22} height={22} viewBox="0 0 24 24"><Path d={path} fill="none" stroke={ink}
+    strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" /></Svg>;
+}
 
 const s = StyleSheet.create({
-  // Keep vertical gutters in normal flow: shadows have room and rows never overlap touch targets.
-  browser: { gap: 0 },
-  bleed: { marginHorizontal: -PAGE, flexGrow: 0 },
-  gutter: { paddingHorizontal: PAGE, paddingTop: ABOVE, paddingBottom: BELOW },
-  tabs: { gap: 8 },
-  tab: { minHeight: 48, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 24, justifyContent: 'center' },
-  tabActive: { backgroundColor: '#C81E2A',
-    backgroundImage: 'linear-gradient(180deg, #F2565E 0%, #CC1E2A 55%, #8E0E16 100%)',
-    boxShadow: `inset 0 1.5px 0 rgba(255, 228, 228, 0.7), inset 0 -6px 12px -4px rgba(255, 190, 190, 0.5), ${softShadow('223, 33, 33', 0.34, 0.24, 36, 10)}` },
-  tabLabel: { color: c.pink, fontFamily: t.regular, fontSize: 15, lineHeight: 22 },
-  tabLabelActive: { color: c.white, fontFamily: t.medium },
-  cards: { gap: 12 },
-  card: { minWidth: 146, minHeight: 172, borderRadius: 30, padding: 14, overflow: 'hidden', gap: 8,
-    boxShadow: softShadow('10, 0, 0', 0.32, 0.22, 36, 12) },
-  cardActive: { boxShadow: softShadow('255, 60, 60', 0.34, 0.24, 36, 12) },
-  scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-    backgroundImage: 'radial-gradient(ellipse 95% 62% at 18% 24%, rgba(46, 4, 6, 0.4) 0%, rgba(46, 4, 6, 0) 100%)' },
-  silhouette: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0.9 },
-  cardTitle: { color: c.white, fontFamily: t.medium, fontSize: 16, lineHeight: 22, marginTop: 4,
-    textShadowColor: 'rgba(60, 0, 0, 0.45)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 6 },
-  number: { color: c.white, fontFamily: t.semibold, fontSize: 40, lineHeight: 52, includeFontPadding: false,
-    textShadowColor: 'rgba(60, 0, 0, 0.35)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 10 },
-  check: { position: 'absolute', right: 12, bottom: 12, width: 28, height: 28, borderRadius: 14, backgroundColor: c.white,
-    alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 10px rgba(60, 0, 0, 0.4)' },
-  pressed: { opacity: 0.82, transform: [{ scale: 0.98 }] },
+  browser: { gap: 4 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  card: { flexGrow: 1, flexBasis: '46%', minWidth: 120, minHeight: 148, borderRadius: 28, padding: 16,
+    overflow: 'hidden', justifyContent: 'space-between' },
+  symbolSlot: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 30 },
+  cardTitle: { flexShrink: 1, fontFamily: t.medium, fontSize: 15, lineHeight: 22, includeFontPadding: false },
+  runningBars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  runningBar: { width: 3, height: 14, borderRadius: 1.5 },
+  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  customize: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
+  allScenes: { alignSelf: 'flex-end', minHeight: 48, minWidth: 80, alignItems: 'flex-end', justifyContent: 'center' },
+  allScenesLabel: { color: c.pink, fontFamily: t.regular, fontSize: 13, lineHeight: 20 },
+  pressed: { opacity: 0.78 },
 });

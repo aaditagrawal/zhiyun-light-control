@@ -78,7 +78,6 @@ original 7% / 6100 K was restored.
 
 That preliminary direct USB-write/HTTP-read experiment had approximately
 65–67 ms median verified round trips. See [latency measurements](latency.md)
-for integrated bridge comparisons and [the USB research](research/usb-deep.md)
-for official-app analysis, framing and captures. USB-only output state and
+for integrated bridge comparisons. USB-only output state and
 fully USB-only verified control remain unestablished. No firmware, provisioning,
 registration or sleep commands are part of this transport.

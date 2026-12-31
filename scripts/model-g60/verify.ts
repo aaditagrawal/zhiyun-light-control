@@ -53,5 +53,5 @@ const modelRoot=gltf.nodes.find((n:any)=>n.name==='MOLUS_G60_original_procedural
 assert(modelRoot.matrix?.[0]===.04||modelRoot.scale?.[0]===.04,'Model export in metres');
 const triangles=gltf.meshes.reduce((total:number,m:any)=>total+m.primitives.reduce((n:number,p:any)=>n+(p.indices!==undefined?gltf.accessors[p.indices].count:gltf.accessors[p.attributes.POSITION].count)/3,0),0);
 const report={checkedAt:new Date().toISOString(),pngs,glb:{bytes:glb.length,meshes:gltf.meshes.length,materials:gltf.materials.length,embeddedTextures:gltf.images.length,triangles,externalResources:0,units:'metres'},status:'passed'};
-await Bun.write(resolve(root,'artifacts/redesign-20261025/model/verification.json'),JSON.stringify(report,null,2)+'\n');
+await Bun.write(resolve(root,'artifacts/g60/verification.json'),JSON.stringify(report,null,2)+'\n');
 console.log(JSON.stringify(report,null,2));

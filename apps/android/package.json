@@ -1,6 +1,6 @@
 {
   "name": "@lighttime/android",
-  "version": "0.3.0-preview.3",
+  "version": "0.3.0-preview.12",
   "private": true,
   "main": "index.ts",
   "packageManager": "bun@1.4.3",
@@ -8,16 +8,20 @@
     "node": "^22.13.0 || ^24.3.0 || ^26.0.0 || >=27.0.0"
   },
   "scripts": {
-    "start": "expo start --dev-client",
-    "android": "expo run:android",
-    "prebuild": "expo prebuild --platform android --no-install",
+    "prepare:fonts": "uv run --no-project python ../../scripts/fetch-fonts.py",
+    "prepare:viewer": "bun run --cwd ../../scripts/model-g60 build:showcase",
+    "prepare:assets": "bun run prepare:fonts && bun run prepare:viewer",
+    "start": "bun run prepare:assets && expo start --dev-client",
+    "android": "bun run prepare:assets && expo run:android",
+    "prebuild": "bun run prepare:assets && expo prebuild --platform android --no-install",
     "config": "expo config --type public",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "export:android": "expo export --platform android --output-dir dist"
+    "export:android": "bun run prepare:assets && expo export --platform android --output-dir dist"
   },
   "dependencies": {
     "@lighttime/sdk": "file:../../packages/sdk",
+    "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/slider": "5.2.1",
     "base64-js": "1.5.1",
     "expo": "~58.0.26",
@@ -30,6 +34,7 @@
     "react-native": "0.88.1",
     "react-native-ble-plx": "3.5.1",
     "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
     "react-native-webview": "14.0.1"
   },
   "devDependencies": {

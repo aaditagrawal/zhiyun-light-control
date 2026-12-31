@@ -4,13 +4,13 @@ export const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toStrin
 export const bytes = (value: string) => Uint8Array.from(value.match(/../g)!.map(pair => Number.parseInt(pair, 16)));
 export const capture = {
   infoTx: '243c0600000101000320d4ad',
-  infoRx: '243c22000100010003203038613430396530633131303031313300706c3130330000000000004f58',
+  infoRx: '243c22000100010003203030303030303030303030303030303100706c313033000000000000d795',
   idTx: '243c0600000102000520ae9c', idRx: '243c0800010002000520000010f6',
   dimTx: '243c0d000001030001100000000000000018ad', dimRx: '243c0d000100030001100000000000a040b4be',
   cctTx: '243c0b000001040002100000000000cd89', cctRx: '243c0b000100040002100000008813a28e',
 };
 export const state: State = { connected: true, transport: 'ble', address: 'test-light',
-  device: { model: 'pl103', serial: '08a409e0c1100113', id: 0 }, brightness: 5, cct: 5000, power: true, updatedAt: '2026-10-23T12:00:00Z' };
+  device: { model: 'pl103', serial: '0000000000000001', id: 0 }, brightness: 5, cct: 5000, power: true, updatedAt: '2026-10-23T12:00:00Z' };
 export class FakeAdapter implements BleAdapter {
   address = 'test-light'; notification: ((bytes: Uint8Array) => void) | undefined;
   disconnected: (() => void) | undefined; parser = new FrameParser(); frames: Frame[] = [];

@@ -1,27 +1,10 @@
 import { color, font } from '../ui/theme';
 
-// Share the app's base palette. The scene stage adds a lit-scarlet range
-// (hue 355–8°), white type with pink secondary text, and jelly-glass rims.
+/** Shared pastel surfaces and ink; historical token names remain for scene artwork. */
 export const colors = {
-  ...color,
-  white: '#FFFFFF',
-  pink: '#F2D2D1',
-  blush: '#FFBBBC',
-  soft: 'rgba(242, 210, 209, 0.74)',
-  night: '#0E0404',
-  ember: '#150505',
-  coal: '#290605',
-  oxblood: '#610B0A',
-  garnet: '#871F1C',
-  crimson: '#C22422',
-  scarlet: '#DF2121',
-  neon: '#FF3B3B',
-  rim: '#F4939D',
-  gold: '#FCC01C',
-  copper: '#A06E43',
-  peach: '#FFB59E',
-  live: '#FF6A5E',
+  ...color, white: color.text, pink: '#684C59', blush: '#F4CDCF', soft: '#644B43',
+  night: '#57463F', ember: color.background, coal: '#F1E8E2', oxblood: '#C88F7B',
+  garnet: '#E6B19B', crimson: '#E99577', scarlet: '#EA9574', neon: '#D98B69',
+  rim: '#F4DCCB', gold: '#DBA568', copper: '#BE8761', peach: '#F4C2A3', live: '#C77147',
 } as const;
-
-/** The app's bundled Poppins and Playfair families. */
 export const type = font;
