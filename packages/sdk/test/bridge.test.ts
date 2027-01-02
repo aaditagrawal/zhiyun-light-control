@@ -90,6 +90,17 @@ describe('authenticated bridge', () => {
     expect(() => new BridgeClient({ token: 't', baseUrl: 'http://user:pass@localhost/' })).toThrow();
     expect(() => new BridgeClient({ token: 't', baseUrl: 'http://localhost/?token=bad' })).toThrow();
   });
+  test('rejects a transport array even if it stringifies to a valid name', async () => {
+    const devices = [{ name: 'PL103', address: 'a', transport: ['ble'] }];
+    const client = new BridgeClient({ fetch: fakeFetch(() => json({ devices })) });
+    await expect(client.devices()).rejects.toBeInstanceOf(ProtocolError);
+  });
+  test('rejects contradictory brightness and power readback', async () => {
+    for (const inconsistent of [{ brightness: 1, power: false }, { brightness: 0, power: true }]) {
+      const client = new BridgeClient({ fetch: fakeFetch(() => json({ ...state, ...inconsistent })) });
+      await expect(client.refresh()).rejects.toBeInstanceOf(ProtocolError);
+    }
+  });
   test('G60 resolution and scan bounds reject before contacting the bridge', async () => {
     let calls = 0;
     const client = new BridgeClient({ token: 't', fetch: fakeFetch(() => { calls++; return json(state); }) });
@@ -135,6 +146,13 @@ describe('authenticated bridge', () => {
     }), { headers: { 'Content-Type': 'text/event-stream' } })) });
     const events = client.events();
     expect((await events.next()).value).toEqual(withUnicode); expect((await events.next()).value).toEqual(state);
+    await expect(events.next()).rejects.toMatchObject({ code: 'stream_closed' });
+  });
+  test('a final bare CR dispatches a complete SSE event before EOF', async () => {
+    const data = `event: state\rdata: ${JSON.stringify(state)}\r\r`;
+    const client = new BridgeClient({ fetch: fakeFetch(() => new Response(data, { headers: { 'Content-Type': 'text/event-stream' } })) });
+    const events = client.events();
+    expect((await events.next()).value).toEqual(state);
     await expect(events.next()).rejects.toMatchObject({ code: 'stream_closed' });
   });
   test('SSE auth errors, idle timeout, cancellation, malformed/oversized events are visible', async () => {

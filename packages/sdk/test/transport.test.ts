@@ -16,6 +16,17 @@ describe('BLE lifecycle and correlation', () => {
     adapter.reply(frame, Uint8Array.of(7)); expect((await pending).payload).toEqual(Uint8Array.of(7));
     await transport.disconnect(); expect(adapter.subscriptions).toBe(0); expect(adapter.disconnected).toBeUndefined();
   });
+  test('a matching reply is eligible only from dispatch of the final chunk', async () => {
+    const adapter = new FakeAdapter();
+    const transport = new BleProtocolTransport(adapter, { maxWriteSize: 6 });
+    await transport.connect();
+    const frame = { sequence: 1, command: COMMAND.info, messageType: REQUEST_TYPE, payload: new Uint8Array() };
+    let chunks = 0;
+    adapter.write = async () => { adapter.reply(frame, Uint8Array.of(++chunks)); };
+    const pending = transport.request(COMMAND.info);
+    expect((await pending).payload).toEqual(Uint8Array.of(2));
+    await transport.disconnect();
+  });
   test('timeout cleans correlation and late replies cannot match subsequent work', async () => {
     const adapter = new FakeAdapter(); adapter.automatic = false;
     const transport = new BleProtocolTransport(adapter); await transport.connect();

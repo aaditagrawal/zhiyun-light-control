@@ -1,6 +1,7 @@
 import { deadline, drainWithin, pause, SerialQueue, throwIfAborted, validateTimeout } from './async';
 import { DisconnectedError, ProtocolError, VerificationError } from './errors';
 import { COMMAND, decodeValue, valuePayload } from './protocol';
+import { matchesBrightness } from './readback';
 import type { CommandTransport } from './transport';
 import { disconnectedState, validatePatch } from './types';
 import type { OperationOptions, State, StatePatch, Unsubscribe } from './types';
@@ -124,8 +125,7 @@ export class LightController {
         if (attempt > 0) await pause(this.delayMs, signal);
         const actual = await this.read(signal);
         throwIfAborted(signal);
-        // float32 round trips tolerate representation noise only, not a visibly different percent.
-        if ((brightness === undefined || Math.abs(actual.brightness! - brightness) <= 0.01) &&
+        if ((brightness === undefined || matchesBrightness(actual.brightness!, brightness)) &&
             (target.cct === undefined || actual.cct === target.cct)) return actual;
       }
       throw new VerificationError(`Readback did not match requested settings (actual ${this.current.brightness}%, ${this.current.cct} K)`);
@@ -145,7 +145,9 @@ export class LightController {
     this.requireDevice();
     const brightness = decodeValue(dim, id);
     const kelvin = decodeValue(cct, id);
-    if (brightness > 0) this.restoreBrightness = brightness;
+    // Keep the raw reading visible, but only remember a target we could verify and send.
+    const whole = Math.round(brightness);
+    if (whole > 0 && matchesBrightness(brightness, whole)) this.restoreBrightness = whole;
     return this.publish({ ...this.current, brightness, cct: kelvin, power: brightness > 0, updatedAt: new Date().toISOString() });
   }
 }

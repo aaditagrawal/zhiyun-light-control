@@ -77,9 +77,12 @@ export class BridgeClient {
     const scope = this.scope(options.signal);
     const op = deadline({ signal: scope.controller.signal, timeoutMs });
     try {
+      // Snapshot nested keyframes before waiting behind any earlier mutation.
+      op.check();
+      const serialized = JSON.stringify(body);
       const queued = this.mutations.run(async () => {
         op.check();
-        return parse(await this.json(path, method, body, { signal: op.signal, timeoutMs }));
+        return parse(await this.json(path, method, serialized, { signal: op.signal, timeoutMs }));
       });
       return await op.run(queued);
     } finally { op.close(); scope.close(); }
@@ -92,7 +95,7 @@ export class BridgeClient {
     if (signal?.aborted) abort(); this.active.add(controller);
     return { controller, close: () => { signal?.removeEventListener('abort', abort); this.active.delete(controller); } };
   }
-  private async json(path: string, method: string, body: unknown, options: OperationOptions): Promise<unknown> {
+  private async json(path: string, method: string, body: string | undefined, options: OperationOptions): Promise<unknown> {
     validateTimeout(options.timeoutMs ?? this.timeoutMs);
     const scope = this.scope(options.signal);
     const op = deadline({ signal: scope.controller.signal, timeoutMs: options.timeoutMs ?? this.timeoutMs });
@@ -100,7 +103,7 @@ export class BridgeClient {
       op.check();
       const response = await op.run(this.fetcher(this.baseUrl + path, {
         method, headers: { ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}), Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: op.signal, credentials: 'omit', cache: 'no-store', redirect: 'error',
+        ...(body === undefined ? {} : { body }), signal: op.signal, credentials: 'omit', cache: 'no-store', redirect: 'error',
       }));
       if (!response.ok) throw await op.run(httpError(response));
       try { return await op.run(response.json()); }
@@ -151,7 +154,7 @@ export class BridgeClient {
 }
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null; }
 function validDevice(value: unknown): value is Device {
-  return record(value) && ['ble', 'serial'].includes(String(value.transport)) && typeof value.address === 'string' && typeof value.name === 'string' &&
+  return record(value) && (value.transport === 'ble' || value.transport === 'serial') && typeof value.address === 'string' && typeof value.name === 'string' &&
     (value.rssi === undefined || typeof value.rssi === 'number') && (value.accessible === undefined || typeof value.accessible === 'boolean');
 }
 export function parseState(value: unknown): State {
@@ -159,6 +162,7 @@ export function parseState(value: unknown): State {
       !(value.address === null || typeof value.address === 'string') || !(value.updatedAt === null || typeof value.updatedAt === 'string') ||
       !(value.power === null || typeof value.power === 'boolean') ||
       !(value.brightness === null || typeof value.brightness === 'number' && Number.isFinite(value.brightness) && value.brightness >= 0 && value.brightness <= 100) ||
+      (value.brightness !== null && value.power !== null && value.power !== (value.brightness > 0)) ||
       !(value.cct === null || typeof value.cct === 'number' && Number.isInteger(value.cct) && value.cct >= 2700 && value.cct <= 6500) ||
       !(value.device === null || record(value.device) && typeof value.device.model === 'string' && typeof value.device.serial === 'string' &&
         typeof value.device.id === 'number' && Number.isInteger(value.device.id) && value.device.id >= 0 && value.device.id <= 65535)) throw new ProtocolError('Invalid bridge State');
@@ -178,13 +182,17 @@ async function httpError(response: Response): Promise<BridgeError> {
 /** Incremental SSE lines including split CRLF; comments and unknown event names are ignored. */
 class SseParser {
   private buffer = ''; private event = ''; private data: string[] = []; private bytes = 0;
+  private trailingCr = false;
   push(chunk: string): string[] {
-    this.buffer += chunk;
+    if (!chunk) return [];
+    // A CR ends the line immediately. Only its optional LF can straddle chunks.
+    this.buffer += this.trailingCr && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+    this.trailingCr = false;
     const output: string[] = [];
     while (true) {
       const at = this.buffer.search(/[\r\n]/);
       if (at < 0) break;
-      if (this.buffer[at] === '\r' && at === this.buffer.length - 1) break;
+      this.trailingCr = this.buffer[at] === '\r' && at === this.buffer.length - 1;
       const line = this.buffer.slice(0, at);
       const consumed = this.buffer.slice(at, at + 2) === '\r\n' ? 2 : 1;
       this.buffer = this.buffer.slice(at + consumed);

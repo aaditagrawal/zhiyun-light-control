@@ -51,11 +51,27 @@ describe('bridge effect contract', () => {
     }
     expect(calls).toBe(0); client.dispose();
   });
+  test('queued starts send the validated keyframes even if the caller edits the list', async () => {
+    let body: unknown;
+    const client = create((url, init) => {
+      if (url.endsWith('/start')) body = JSON.parse(init.body as string);
+      return json(idle);
+    });
+    const keyframes = [{ at: 0, brightness: 5 }, { at: 1, brightness: 20 }];
+    const stop = client.stopEffect();
+    const start = client.startEffect({ pattern: 'keyframes', keyframes });
+    keyframes[0]!.brightness = 101;
+    keyframes.pop();
+    await Promise.all([stop, start]);
+    expect(body).toEqual({ pattern: 'keyframes', keyframes: [{ at: 0, brightness: 5 }, { at: 1, brightness: 20 }] });
+    client.dispose();
+  });
   test('malformed status rejects for reads and both mutations; finite, unbounded, and failed status are accepted', async () => {
     const invalid = [null, [], {}, { ...idle, running: 1 }, { ...idle, id: '' }, { ...idle, pattern: 'unknown' },
       { ...idle, startedAt: 'today' }, { ...idle, startedAt: '2026-02-30T12:00:00Z' }, { ...idle, startedAt: '2026-10-23T24:00:00Z' },
       { ...idle, endsAt: '2026-10-23' }, { ...idle, progress: -0.1 }, { ...idle, progress: 1.1 },
       { ...idle, progress: '0' }, { ...idle, lastError: false }, { ...idle, running: true },
+      { ...running, running: false, progress: null }, { ...running, running: false, endsAt: null }, { ...idle, progress: 0 },
       { ...running, progress: null }, { ...running, endsAt: null }, { ...running, endsAt: '2026-10-23T11:00:00Z' }];
     for (const response of invalid) {
       const client = create(() => json(response));

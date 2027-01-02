@@ -165,6 +165,28 @@ describe('direct verified effect ownership', () => {
     await runner.dispose();
   });
 
+  test('non-object patches cannot cancel an effect or dispatch an empty override', async () => {
+    const { clock, fake, runner } = setup();
+    await runner.start(blink); await flush();
+    clock.time = 100;
+    for (const invalid of [0, [], false]) {
+      await expect(runner.setState(invalid as StatePatch)).rejects.toBeInstanceOf(TypeError);
+      expect(runner.status.running).toBe(true);
+      expect(fake.writes).toHaveLength(1);
+    }
+    await runner.dispose();
+  });
+
+  test('a missing final keyframe rejects before replacing an active effect', async () => {
+    const { runner } = setup();
+    const previous = await runner.start(blink);
+    const keyframes = [{ at: 0 }]; keyframes.length = 2;
+    await expect(runner.start({ pattern: 'keyframes', keyframes })).rejects.toBeInstanceOf(TypeError);
+    expect(runner.status.id).toBe(previous.id);
+    expect(runner.status.running).toBe(true);
+    await runner.dispose();
+  });
+
   test('invalid start/stop requests preserve an active run and accepted configs are snapshotted', async () => {
     const { clock, fake, runner } = setup();
     await runner.start(blink); await flush();

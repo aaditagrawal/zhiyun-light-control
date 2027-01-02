@@ -4,6 +4,7 @@ import { parseEffectConfig } from './effects';
 import { CancelledError, DisconnectedError } from './errors';
 import { resolveEffect } from './pattern-engine';
 import type { ResolvedEffect } from './pattern-engine';
+import { matchesBrightness } from './readback';
 import { validatePatch } from './types';
 import type { EffectConfig, EffectStatus, State, StatePatch, Unsubscribe } from './types';
 
@@ -248,7 +249,7 @@ export class DirectEffectRunner {
       const state = this.controller.state;
       if (!state.connected || state.brightness === null || state.cct === null) throw new DisconnectedError();
       const patch: StatePatch = {};
-      if (Math.abs(state.brightness - target.brightness) > 0.01) patch.brightness = target.brightness;
+      if (!matchesBrightness(state.brightness, target.brightness)) patch.brightness = target.brightness;
       if (state.cct !== target.cct) patch.cct = target.cct;
       if (Object.keys(patch).length) await this.write(run.command, patch);
       this.check(run.command);
